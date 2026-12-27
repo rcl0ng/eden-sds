@@ -49,7 +49,7 @@ jobs:
           -DYUZU_TESTS=OFF
           -DBUILD_TESTING=OFF
       - name: Compile
-        run: cmake --build build --target eden --parallel 3
+        run: cmake --build build --target yuzu --parallel 3
       - name: Assemble portable update
         shell: pwsh
         run: |
