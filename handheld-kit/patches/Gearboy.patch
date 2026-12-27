@@ -1,0 +1,59 @@
+--- a/platforms/shared/desktop/gamepad.cpp
++++ b/platforms/shared/desktop/gamepad.cpp
+@@ -29,6 +29,38 @@
+ #define GAMEPAD_IMPORT
+ #include "gamepad.h"
+ 
++#include <stdio.h>
++
++/* SDS: select an exact Windows XInput slot; never fall back to another pad. */
++static SDL_Gamepad* sds_open_gamepad(SDL_JoystickID id)
++{
++    SDL_Gamepad* pad = SDL_OpenGamepad(id);
++    const char* selected = SDL_getenv("SDS_XINPUT_SLOT");
++    if (!pad || !selected || !*selected)
++        return pad;
++
++    char expected[24];
++    SDL_snprintf(expected, sizeof(expected), "XInput#%s", selected);
++    const char* path = SDL_GetGamepadPath(pad);
++    bool accept = path && SDL_strcmp(path, expected) == 0;
++    FILE* log = fopen("sds-input.log", "a");
++    if (log)
++    {
++        fprintf(log, "ticks=%llu expected=%s path=%s player_index=%d accepted=%d name=%s\n",
++                (unsigned long long)SDL_GetTicks(), expected, path ? path : "(none)",
++                SDL_GetGamepadPlayerIndex(pad), accept, SDL_GetGamepadName(pad));
++        fclose(log);
++    }
++    if (!accept)
++    {
++        SDL_CloseGamepad(pad);
++        SDL_SetError("SDS: controller does not belong to this XInput slot");
++        return NULL;
++    }
++    return pad;
++}
++
++
+ static bool gamepad_shortcut_prev[GEARBOY_MAX_GAMEPADS][config_HotkeyIndex_COUNT] = { };
+ 
+ static void notify_gamepad(int player, SDL_Gamepad* controller, bool connected);
+@@ -194,7 +226,7 @@
+         if (already_assigned)
+             continue;
+ 
+-        SDL_Gamepad* controller = SDL_OpenGamepad(joystick_id);
++        SDL_Gamepad* controller = sds_open_gamepad(joystick_id);
+         if (!IsValidPointer(controller))
+         {
+             Log("Warning: Unable to open game controller %d!\n", i);
+@@ -318,7 +350,7 @@
+         gamepad_controller[slot] = NULL;
+     }
+ 
+-    SDL_Gamepad* controller = SDL_OpenGamepad(instance_id);
++    SDL_Gamepad* controller = sds_open_gamepad(instance_id);
+     if (!IsValidPointer(controller))
+     {
+         Log("SDL_OpenGamepad failed for instance_id %d", instance_id);

@@ -1,0 +1,78 @@
+name: SDS Handhelds Windows x64
+on:
+  push:
+    branches: [sds-handhelds]
+    paths: ['handheld-kit/**', '.github/workflows/sds-handhelds.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Gearboy
+            ref: 9d3a621da037223d4c77754f2dcea71ee367234b
+          - name: Gearsystem
+            ref: 1fe7d1e954860f42f2916c5bd43e50f5026429fb
+          - name: Gearlynx
+            ref: 142b5004f65d1f2125afaec78a7b4e6f74f328e1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: drhelius/${{ matrix.name }}
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          path: upstream
+      - name: Apply SDS input isolation patch
+        shell: bash
+        run: |
+          cd upstream
+          git apply --check ../handheld-kit/patches/${{ matrix.name }}.patch
+          git apply ../handheld-kit/patches/${{ matrix.name }}.patch
+      - uses: microsoft/setup-msbuild@v2
+      - name: Download pinned SDL3 development libraries
+        shell: bash
+        run: |
+          curl -fL https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip -o SDL3-devel.zip
+          7z x SDL3-devel.zip -oupstream/platforms/windows/dependencies
+          mv upstream/platforms/windows/dependencies/SDL3-3.4.22 upstream/platforms/windows/dependencies/SDL3
+      - name: Compile
+        working-directory: upstream/platforms/windows
+        run: msbuild ${{ matrix.name }}.sln /t:Build /m:2 /p:EmulatorBuild="sds-handhelds-1" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+      - name: Package executable and corresponding sources
+        shell: bash
+        run: |
+          mkdir -p artifact/Binaries/${{ matrix.name }}/mcp artifact/Binaries/${{ matrix.name }}/shaders artifact/Sources
+          cp upstream/platforms/windows/release/${{ matrix.name }}.exe artifact/Binaries/${{ matrix.name }}/
+          cp upstream/platforms/windows/dependencies/SDL3/lib/x64/SDL3.dll artifact/Binaries/${{ matrix.name }}/
+          cp upstream/platforms/shared/gamecontrollerdb.txt artifact/Binaries/${{ matrix.name }}/
+          cp upstream/platforms/shared/README.txt artifact/Binaries/${{ matrix.name }}/
+          cp -r upstream/platforms/shared/desktop/mcp/resources artifact/Binaries/${{ matrix.name }}/mcp/
+          cp -r upstream/platforms/shared/desktop/shaders/* artifact/Binaries/${{ matrix.name }}/shaders/
+          cp upstream/LICENSE* artifact/Binaries/${{ matrix.name }}/
+          cp upstream/platforms/windows/dependencies/SDL3/LICENSE.txt artifact/Binaries/${{ matrix.name }}/SDL-LICENSE.txt
+          git -C upstream archive --format=zip HEAD -o "${{ github.workspace }}/artifact/Sources/${{ matrix.name }}-source.zip"
+          cp handheld-kit/patches/${{ matrix.name }}.patch artifact/Sources/
+          printf '%s\n' 'https://github.com/drhelius/${{ matrix.name }}/tree/${{ matrix.ref }}' > artifact/Sources/${{ matrix.name }}-revision.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDS-${{ matrix.name }}-Windows-x64
+          path: artifact/
+  installer:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SDS-*-Windows-x64
+          path: package
+          merge-multiple: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDS-Handheld-Emulators-Test1-Windows-x64
+          path: package/
