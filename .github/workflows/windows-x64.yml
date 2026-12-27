@@ -1,0 +1,75 @@
+name: Windows x64 SDS test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: eden-emulator/mirror
+          ref: 58c1e20ee58efa3900ba616207d460886214480b
+          path: upstream
+          submodules: recursive
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Apply SDS patch
+        shell: pwsh
+        run: |
+          git -C upstream apply --check ../patches/eden-v021-sds-room.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C upstream apply ../patches/eden-v021-sds-room.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Vulkan SDK
+        shell: powershell
+        working-directory: upstream
+        run: ./tools/windows/install-vulkan-sdk.ps1
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S upstream -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang-cl
+          -DCMAKE_CXX_COMPILER=clang-cl
+          -DYUZU_USE_BUNDLED_QT=ON
+          -DENABLE_QT=ON
+          -DENABLE_WEB_SERVICE=OFF
+          -DENABLE_UPDATE_CHECKER=OFF
+          -DUSE_DISCORD_PRESENCE=OFF
+          -DYUZU_ROOM=ON
+          -DYUZU_ROOM_STANDALONE=OFF
+          -DYUZU_CMD=OFF
+          -DYUZU_TESTS=OFF
+          -DBUILD_TESTING=OFF
+      - name: Compile
+        run: cmake --build build --target eden --parallel 3
+      - name: Assemble portable update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if (!(Test-Path build/bin/eden.exe)) { throw 'Missing Eden executable' }
+          New-Item -ItemType Directory package/eden -Force | Out-Null
+          Copy-Item build/bin/* package/eden -Recurse -Force
+          Copy-Item installer/* package -Recurse -Force
+          Copy-Item upstream/LICENSE* package -Recurse -Force
+          Copy-Item patches package -Recurse -Force
+          'SDS v0.2.1 local room source 58c1e20ee58efa3900ba616207d460886214480b' | Set-Content package/eden/sds-local-room-build.txt
+          git -C upstream rev-parse HEAD | Set-Content package/upstream-commit.txt
+          Get-ChildItem package/eden -File -Recurse | Get-FileHash -Algorithm SHA256 | ConvertTo-Json | Set-Content package/build-hashes.json
+          Compress-Archive package/* Eden-SDS-Windows-x64-test.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eden-SDS-Windows-x64-test
+          path: Eden-SDS-Windows-x64-test.zip
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: configuration-logs
+          path: build/CMakeFiles/CMakeConfigureLog.yaml
