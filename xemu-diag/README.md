@@ -1,4 +1,4 @@
-# xemu SDS UDP diagnostic 1
+# xemu SDS receive-stall fix test 1
 
 Based on xemu 0.8.141 commit 9896f073e739a46102d8f4b97c7eaa3bac54c1aa.
 Upstream source: https://github.com/xemu-project/xemu/tree/9896f073e739a46102d8f4b97c7eaa3bac54c1aa
@@ -10,7 +10,7 @@ This diagnostic records UDP recv/sendto results, errors, guest queue return
 values, poll transitions, and async delivery callbacks. It records metadata,
 without packet contents. Counters are sampled after the first 128 successful
 calls (every 100 thereafter); errors and queue stalls are logged directly.
-This is instrumentation to locate the failure, not a confirmed lobby fix.
+This test retries queued RX packets after guest register writes and link readiness,\nwhen RX, DMA, link and a receive descriptor are ready. It preserves the existing\nUDP completion callback and queue ordering. The in-game lobby result is unverified.\nAll new UDP diagnostic lines carry build=rxfix1.\nExpected recovery: guest-delivery-complete, read-poll-enable, then more udp-recv\nevents on the instance that previously stopped at rx=1.\nVersion: 0.8.141-0-sdsrxfix1.
 File logging may affect timing.
 
 ## Install and test

@@ -24,7 +24,7 @@
 +    if (!file) {
 +        goto restore_errors;
 +    }
-+    fprintf(file, "%" PRId64 " seat=%s event=%s fd=%d result=%" PRId64
++    fprintf(file, "%" PRId64 " build=rxfix1 seat=%s event=%s fd=%d result=%" PRId64
 +            " errno=%d socket_error=%d read_poll=%d write_poll=%d"
 +            " rx=%" PRIu64 " tx=%" PRIu64 " callbacks=%" PRIu64 "\n",
 +            g_get_real_time(), getenv("SDS_XEMU_SEAT") ? getenv("SDS_XEMU_SEAT") : "unknown",
@@ -119,3 +119,53 @@
          net_socket_read_poll(s, false);
      }
  }
+--- a/hw/xbox/mcpx/nvnet/nvnet.c
++++ b/hw/xbox/mcpx/nvnet/nvnet.c
+@@ -395,6 +395,21 @@
+     return can_rx;
+ }
+ 
++/* Retry packets held while the guest RX engine or descriptor ring was not
++ * ready. The socket backend resumes polling through its existing completion
++ * callback once the queued packet is delivered. Preserve queue ordering. */
++static void nvnet_flush_rx_queue(NvNetState *s)
++{
++    NetClientState *nc = qemu_get_queue(s->nic);
++
++    if (!rx_enabled(s) || !dma_enabled(s) || !link_up(s) ||
++        !nvnet_can_receive(nc)) {
++        return;
++    }
++
++    qemu_flush_queued_packets(nc);
++}
++
+ static ssize_t dma_packet_to_guest(NvNetState *s, const uint8_t *buf,
+                                    size_t size)
+ {
+@@ -688,6 +703,7 @@
+ 
+     if (!qemu_get_queue(s->nic)->link_down) {
+         autoneg_done(s);
++        nvnet_flush_rx_queue(s);
+     }
+ }
+ 
+@@ -711,6 +727,7 @@
+             set_link_up(s);
+         }
+     }
++    nvnet_flush_rx_queue(s);
+ }
+ 
+ static NetClientInfo nvnet_client_info = {
+@@ -872,6 +889,9 @@
+         set_reg_ext(s, addr, val, size);
+         break;
+     }
++
++    /* Includes RX enable, ring setup and the guest's descriptor/DMA kick. */
++    nvnet_flush_rx_queue(s);
+ }
+ 
+ static const MemoryRegionOps nvnet_mmio_ops = {
