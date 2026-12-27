@@ -1,0 +1,121 @@
+--- a/net/socket.c
++++ b/net/socket.c
+@@ -42,8 +42,45 @@
+     struct sockaddr_in dgram_dst; /* contains inet host and port destination iff connectionless (SOCK_DGRAM) */
+     IOHandler *send_fn;           /* differs between SOCK_STREAM/SOCK_DGRAM */
+     bool read_poll;               /* waiting to receive data? */
++    uint64_t sds_rx_count, sds_tx_count, sds_callback_count;
+     bool write_poll;              /* waiting to transmit data? */
+ } NetSocketState;
++
++/* SDS diagnostics: metadata only; destination and packet bytes are unchanged. */
++static void sds_net_log(NetSocketState *s, const char *event,
++                        int64_t result, int error_code, int os_error)
++{
++    int original_errno = errno;
++#ifdef _WIN32
++    int original_socket_error = WSAGetLastError();
++#endif
++    const char *path = getenv("SDS_XEMU_NET_LOG");
++    if (!path || !*path) {
++        path = "sds-net.log";
++    }
++    FILE *file = fopen(path, "a");
++    if (!file) {
++        goto restore_errors;
++    }
++    fprintf(file, "%" PRId64 " seat=%s event=%s fd=%d result=%" PRId64
++            " errno=%d socket_error=%d read_poll=%d write_poll=%d"
++            " rx=%" PRIu64 " tx=%" PRIu64 " callbacks=%" PRIu64 "\n",
++            g_get_real_time(), getenv("SDS_XEMU_SEAT") ? getenv("SDS_XEMU_SEAT") : "unknown",
++            event, s->fd, result, error_code, os_error,
++            s->read_poll, s->write_poll, s->sds_rx_count, s->sds_tx_count,
++            s->sds_callback_count);
++    fclose(file);
++restore_errors:
++#ifdef _WIN32
++    WSASetLastError(original_socket_error);
++#endif
++    errno = original_errno;
++}
++
++static bool sds_log_count(uint64_t count)
++{
++    return count <= 128 || count % 100 == 0;
++}
+ 
+ static void net_socket_accept(void *opaque);
+ static void net_socket_writable(void *opaque);
+@@ -58,12 +95,18 @@
+ 
+ static void net_socket_read_poll(NetSocketState *s, bool enable)
+ {
++    if (s->read_poll != enable) {
++        sds_net_log(s, enable ? "read-poll-enable" : "read-poll-disable", 0, 0, 0);
++    }
+     s->read_poll = enable;
+     net_socket_update_fd_handler(s);
+ }
+ 
+ static void net_socket_write_poll(NetSocketState *s, bool enable)
+ {
++    if (s->write_poll != enable) {
++        sds_net_log(s, enable ? "write-poll-enable" : "write-poll-disable", 0, 0, 0);
++    }
+     s->write_poll = enable;
+     net_socket_update_fd_handler(s);
+ }
+@@ -125,6 +168,13 @@
+             send(s->fd, buf, size, 0)
+     );
+ 
++    s->sds_tx_count++;
++    int saved_errno = errno;
++    int saved_socket_error = ret < 0 ? socket_error() : 0;
++    if (ret < 0 || sds_log_count(s->sds_tx_count)) {
++        sds_net_log(s, "udp-sendto", ret, ret < 0 ? saved_errno : 0, saved_socket_error);
++    }
++    errno = saved_errno;
+     if (ret == -1 && errno == EAGAIN) {
+         net_socket_write_poll(s, true);
+         return 0;
+@@ -136,6 +186,10 @@
+ {
+     NetSocketState *s = DO_UPCAST(NetSocketState, nc, nc);
+ 
++    s->sds_callback_count++;
++    if (sds_log_count(s->sds_callback_count) || !s->read_poll) {
++        sds_net_log(s, "guest-delivery-complete", len, 0, 0);
++    }
+     if (!s->read_poll) {
+         net_socket_read_poll(s, true);
+     }
+@@ -196,6 +250,13 @@
+     int size;
+ 
+     size = recv(s->fd, s->rs.buf, sizeof(s->rs.buf), 0);
++    s->sds_rx_count++;
++    int saved_errno = errno;
++    int saved_socket_error = size < 0 ? socket_error() : 0;
++    if (size <= 0 || sds_log_count(s->sds_rx_count)) {
++        sds_net_log(s, "udp-recv", size, size < 0 ? saved_errno : 0, saved_socket_error);
++    }
++    errno = saved_errno;
+     if (size < 0)
+         return;
+     if (size == 0) {
+@@ -204,8 +265,12 @@
+         net_socket_write_poll(s, false);
+         return;
+     }
+-    if (qemu_send_packet_async(&s->nc, s->rs.buf, size,
+-                               net_socket_send_completed) == 0) {
++    ssize_t delivered = qemu_send_packet_async(&s->nc, s->rs.buf, size,
++                                              net_socket_send_completed);
++    if (delivered <= 0 || sds_log_count(s->sds_rx_count)) {
++        sds_net_log(s, "guest-queue-result", delivered, 0, 0);
++    }
++    if (delivered == 0) {
+         net_socket_read_poll(s, false);
+     }
+ }
