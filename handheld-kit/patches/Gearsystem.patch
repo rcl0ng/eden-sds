@@ -57,3 +57,29 @@
      if (!IsValidPointer(controller))
      {
          Log("SDL_OpenGamepad failed for instance_id %d", instance_id);
+--- a/platforms/shared/desktop/application.cpp
++++ b/platforms/shared/desktop/application.cpp
+@@ -456,7 +456,22 @@
+         return false;
+     }
+ 
+-    SDL_SetWindowPosition(application_sdl_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
++    const char* sds_x = SDL_getenv("SDS_WINDOW_X");
++    const char* sds_y = SDL_getenv("SDS_WINDOW_Y");
++    const char* sds_w = SDL_getenv("SDS_WINDOW_W");
++    const char* sds_h = SDL_getenv("SDS_WINDOW_H");
++    if (sds_x && sds_y && sds_w && sds_h &&
++        SDL_atoi(sds_w) > 0 && SDL_atoi(sds_h) > 0)
++    {
++        SDL_SetWindowPosition(application_sdl_window, SDL_atoi(sds_x), SDL_atoi(sds_y));
++        SDL_SetWindowSize(application_sdl_window, SDL_atoi(sds_w), SDL_atoi(sds_h));
++        SDL_SyncWindow(application_sdl_window);
++        Log("SDS display target: x=%s y=%s width=%s height=%s", sds_x, sds_y, sds_w, sds_h);
++    }
++    else
++    {
++        SDL_SetWindowPosition(application_sdl_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
++    }
+ 
+     display_gl_context = SDL_GL_CreateContext(application_sdl_window);
+ 

@@ -42,7 +42,7 @@ jobs:
           mv upstream/platforms/windows/dependencies/SDL3-3.4.22 upstream/platforms/windows/dependencies/SDL3
       - name: Compile
         working-directory: upstream/platforms/windows
-        run: msbuild ${{ matrix.name }}.sln /t:Build /m:2 /p:EmulatorBuild="sds-handhelds-1" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+        run: msbuild ${{ matrix.name }}.sln /t:Build /m:2 /p:EmulatorBuild="sds-handhelds-2" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
       - name: Package executable and corresponding sources
         shell: bash
         run: |
@@ -74,5 +74,5 @@ jobs:
           merge-multiple: true
       - uses: actions/upload-artifact@v4
         with:
-          name: SDS-Handheld-Emulators-Test1-Windows-x64
+          name: SDS-Handheld-Emulators-Test2-Windows-x64
           path: package/
