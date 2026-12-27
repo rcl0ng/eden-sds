@@ -1,0 +1,70 @@
+name: Xemu SDS UDP diagnostic Windows x64
+on:
+  push:
+    branches: [xemu-diagnostics]
+    paths: ['xemu-diag/**', '.github/workflows/xemu-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: xemu-project/xemu
+          ref: 9896f073e739a46102d8f4b97c7eaa3bac54c1aa
+          fetch-depth: 0
+          path: upstream
+      - name: Patch and archive source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson
+          cd upstream
+          git apply --check ../xemu-diag/patches/udp-diagnostics.patch
+          git apply ../xemu-diag/patches/udp-diagnostics.patch
+          printf '%s\n' 9896f073e739a46102d8f4b97c7eaa3bac54c1aa > XEMU_COMMIT
+          printf '%s\n' 0.8.141-sdsdiag1 > XEMU_VERSION
+          ./scripts/archive-source.sh ../xemu-source.tar ./xemu-sds/
+          tar -rf ../xemu-source.tar --transform 's,^,./xemu-sds/,' XEMU_COMMIT XEMU_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xemu-diagnostic-source
+          path: xemu-source.tar
+  windows:
+    needs: source
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/xemu-project/xemu-win64-toolchain-gcc:sha-2881edd
+    defaults:
+      run:
+        shell: bash
+    env:
+      CROSSPREFIX: x86_64-w64-mingw32.static-
+      CROSSAR: x86_64-w64-mingw32.static-gcc-ar
+      CCACHE_DIR: /tmp/xemu-ccache
+      CCACHE_MAXSIZE: 512M
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xemu-diagnostic-source
+      - run: apt-get update && apt-get install -qy curl
+      - name: Extract and compile
+        run: |
+          mkdir upstream
+          tar -xf xemu-source.tar -C upstream --strip-components=2
+          cd upstream
+          ./build.sh -p win64-cross -j3
+      - name: Package installer
+        run: |
+          mkdir package
+          cp upstream/dist/* package/
+          cp xemu-diag/installer/* package/
+          cp xemu-diag/README.md package/
+          cp xemu-diag/patches/udp-diagnostics.patch package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xemu-SDS-UDP-Diagnostic-Windows-x64
+          path: package/
