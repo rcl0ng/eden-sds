@@ -1,0 +1,88 @@
+--- a/src/yuzu/main_window.cpp
++++ b/src/yuzu/main_window.cpp
+@@ -53,6 +53,8 @@
+ #include "util/overlay_dialog.h"
+ 
+ #include "multiplayer/state.h"
++#include "network/room.h"
++#include "network/room_member.h"
+ 
+ // Qt Stuff //
+ #define QT_NO_OPENGL
+@@ -638,10 +640,15 @@
+     bool should_launch_setup = false;
+     bool has_gamepath = false;
+     bool is_fullscreen = false;
++    QString sds_role;
+ 
+     // Preserves drag/drop functionality
+     for (int i = 1; i < args.size(); ++i) {
+-        if (args[i] == QStringLiteral("-f")) {
++        if (args[i] == QStringLiteral("--sds-host")) {
++            sds_role = QStringLiteral("host");
++        } else if (args[i] == QStringLiteral("--sds-join")) {
++            sds_role = QStringLiteral("join");
++        } else if (args[i] == QStringLiteral("-f")) {
+             // Launch game in fullscreen mode
+             is_fullscreen = true;
+         } else if (args[i] == QStringLiteral("-u") && i < args.size() - 1) {
+@@ -689,6 +696,59 @@
+         ui->action_Fullscreen->setChecked(is_fullscreen);
+     }
+ 
++    if (!sds_role.isEmpty()) {
++        if (game_path.isEmpty()) {
++            LOG_ERROR(Network, "SDS requires -g with a game path");
++            return;
++        }
++        const bool hosting = sds_role == QStringLiteral("host");
++        const auto member = Network::GetRoomMember().lock();
++        const auto room = Network::GetRoom().lock();
++        if (!member || !room || member->IsConnected()) {
++            LOG_ERROR(Network, "SDS multiplayer unavailable or already connected");
++            return;
++        }
++        if (hosting) {
++            const auto file = QtCommon::vfs->OpenFile(game_path.toStdString(), FileSys::OpenMode::Read);
++            const auto loader = file ? Loader::GetLoader(*QtCommon::system, file) : nullptr;
++            u64 id = 0;
++            if (!loader || loader->ReadProgramId(id) != Loader::ResultStatus::Success) {
++                LOG_ERROR(Network, "SDS cannot read selected game ID");
++                return;
++            }
++            std::string title;
++            loader->ReadTitle(title);
++            if (title.empty()) title = QFileInfo(game_path).completeBaseName().toStdString();
++            const AnnounceMultiplayerRoom::GameInfo game{.name = title, .id = id};
++            if (!room->Create("SDS Local", "", "127.0.0.1", 24872, "", 2, "Ronald", game)) {
++                LOG_ERROR(Network, "SDS P1 could not bind room to 127.0.0.1:24872");
++                return;
++            }
++            LOG_INFO(Network, "SDS P1 hosting local-only room for {} ({:016X})", title, id);
++        }
++        member->Join(hosting ? "Ronald" : "Connie", "127.0.0.1", 24872, 0,
++                     Network::NoPreferredIP, "", "");
++        auto* join_timer = new QTimer(this);
++        join_timer->setInterval(100);
++        connect(join_timer, &QTimer::timeout, this,
++                [this, join_timer, member, room, hosting, game_path, attempts = 0]() mutable {
++            if (member->IsConnected()) {
++                join_timer->stop();
++                join_timer->deleteLater();
++                LOG_INFO(Network, "SDS {} joined local room", hosting ? "Ronald" : "Connie");
++                BootGame(game_path, ApplicationAppletParameters());
++            } else if (++attempts >= 200) {
++                join_timer->stop();
++                join_timer->deleteLater();
++                member->Leave();
++                if (hosting) room->Destroy();
++                LOG_ERROR(Network, "SDS multiplayer join timed out; game not started");
++            }
++        });
++        join_timer->start();
++        return;
++    }
++
+     if (should_launch_setup) {
+         LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt);
+     } else {
