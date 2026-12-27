@@ -25,7 +25,7 @@ jobs:
           git apply --check ../xemu-diag/patches/udp-diagnostics.patch
           git apply ../xemu-diag/patches/udp-diagnostics.patch
           printf '%s\n' 9896f073e739a46102d8f4b97c7eaa3bac54c1aa > XEMU_COMMIT
-          printf '%s\n' 0.8.141-sdsdiag1 > XEMU_VERSION
+          printf '%s\n' 0.8.141-0-sdsdiag1 > XEMU_VERSION
           ./scripts/archive-source.sh ../xemu-source.tar ./xemu-sds/
           tar -rf ../xemu-source.tar --transform 's,^,./xemu-sds/,' XEMU_COMMIT XEMU_VERSION
       - uses: actions/upload-artifact@v4
