@@ -86,3 +86,19 @@
      if (should_launch_setup) {
          LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt);
      } else {
+--- a/src/yuzu/multiplayer/state.cpp
++++ b/src/yuzu/multiplayer/state.cpp
+@@ -152,7 +152,12 @@
+     if (state == Network::RoomMember::State::Joined ||
+         state == Network::RoomMember::State::Moderator) {
+ 
+-        OnOpenNetworkRoom();
++        const auto arguments = QApplication::arguments();
++        const bool sds_startup = arguments.contains(QStringLiteral("--sds-host")) ||
++                                 arguments.contains(QStringLiteral("--sds-join"));
++        if (!sds_startup) {
++            OnOpenNetworkRoom();
++        }
+         SetNotificationStatus(NotificationStatus::Connected);
+     } else {
+         SetNotificationStatus(NotificationStatus::Disconnected);
