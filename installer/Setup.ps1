@@ -1,7 +1,12 @@
 param([switch]$Undo)
 $ErrorActionPreference='Stop'
 $root='D:\RetroBatLink';$base="$root\SunshineDualScreen"
-$backup="$root\SDS-backups\Eden-SDS-NativeRoom-1"
+$backup=Join-Path "$root\SDS-backups" ('Eden-SDS-NativeRoom-'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,6))
+if($Undo){
+ $latest=Get-ChildItem "$root\SDS-backups" -Directory -Filter 'Eden-SDS-NativeRoom-*' | Where-Object {Test-Path "$($_.FullName)\manifest.xml"} | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+ if(!$latest){throw 'No Eden SDS rollback snapshot found.'}
+ $backup=$latest.FullName
+}
 $manifest="$backup\manifest.xml"
 if(Get-Process SunshineDualScreen,eden,emulationstation -ErrorAction SilentlyContinue){throw 'Exit SDS, Eden and RetroBat before installation.'}
 function Restore{
