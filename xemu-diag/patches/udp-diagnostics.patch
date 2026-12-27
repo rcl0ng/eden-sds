@@ -71,7 +71,7 @@
  
 +    s->sds_tx_count++;
 +    int saved_errno = errno;
-+    int saved_socket_error = ret < 0 ? socket_error() : 0;
++    int saved_socket_error = ret < 0 ? WSAGetLastError() : 0;
 +    if (ret < 0 || sds_log_count(s->sds_tx_count)) {
 +        sds_net_log(s, "udp-sendto", ret, ret < 0 ? saved_errno : 0, saved_socket_error);
 +    }
@@ -96,7 +96,7 @@
      size = recv(s->fd, s->rs.buf, sizeof(s->rs.buf), 0);
 +    s->sds_rx_count++;
 +    int saved_errno = errno;
-+    int saved_socket_error = size < 0 ? socket_error() : 0;
++    int saved_socket_error = size < 0 ? WSAGetLastError() : 0;
 +    if (size <= 0 || sds_log_count(s->sds_rx_count)) {
 +        sds_net_log(s, "udp-recv", size, size < 0 ? saved_errno : 0, saved_socket_error);
 +    }
