@@ -5,6 +5,21 @@ $root=Join-Path $work 'RetroBatLink';$pkg=Join-Path $work 'package';$base="$root
 function Put($Path,$Text){[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path));[IO.File]::WriteAllText($Path,$Text,[Text.UTF8Encoding]::new($false))}
 function Need($Yes,$Message){if(!$Yes){throw "Fixture assertion: $Message"}}
 try{
+
+ $patchDirectory=Join-Path $work 'patch-fixture'
+ $oldDaytona='if($game.id -eq ''Daytona3NSE'' -and !(Test-Path -LiteralPath $source -PathType Leaf)){'
+ $newDaytona='if($game.id -eq ''Daytona3NSE'' -and ([string]::IsNullOrWhiteSpace($source) -or !(Test-Path -LiteralPath $source -PathType Leaf))){'
+ $oldGeneral='if(!$source -or !(Test-Path -LiteralPath $source -PathType Leaf))'
+ $newGeneral='if([string]::IsNullOrWhiteSpace($source) -or !(Test-Path -LiteralPath $source -PathType Leaf))'
+ $oldSetup=(Get-Content "$Kit\installer\Setup.ps1" -Raw).Replace($newDaytona,$oldDaytona).Replace($newGeneral,$oldGeneral)
+ Put "$patchDirectory\Setup.ps1" $oldSetup
+ Put "$patchDirectory\payload\hashes.json" (@{'Setup.ps1'=(Get-FileHash "$patchDirectory\Setup.ps1").Hash}|ConvertTo-Json)
+ & "$Kit\installer\Apply-Daytona-Fix.ps1" -InstallerDirectory $patchDirectory
+ Need ((Get-Content "$patchDirectory\Setup.ps1" -Raw).Contains($newDaytona)) 'Small patch fixes the actual setup source'
+ $patchHashes=Get-Content "$patchDirectory\payload\hashes.json" -Raw|ConvertFrom-Json
+ Need ($patchHashes.'Setup.ps1' -eq (Get-FileHash "$patchDirectory\Setup.ps1").Hash) 'Small patch updates the integrity manifest'
+ & "$Kit\installer\Apply-Daytona-Fix.ps1" -InstallerDirectory $patchDirectory
+
  [void][IO.Directory]::CreateDirectory($pkg);Copy-Item "$Kit\installer\Setup.ps1" $pkg
  foreach($n in 1,2){
   Put "$root\emulators\SDS-TEKNOPARROT-P$n\TeknoParrotUi.exe" 'working-copy'
