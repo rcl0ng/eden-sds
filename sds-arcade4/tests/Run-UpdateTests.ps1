@@ -1,6 +1,6 @@
 param([string]$Tools,[string]$OldTools,[string]$HostFile)
 $ErrorActionPreference='Stop';$Tools=(Resolve-Path $Tools).Path;$OldTools=(Resolve-Path $OldTools).Path
-$dist=Join-Path (Split-Path $PSScriptRoot -Parent) 'distribution';$payload=Join-Path $dist 'Payload'
+$dist=Join-Path (Split-Path $PSScriptRoot -Parent) 'distribution';$payload=Join-Path $dist 'Payload';New-Item -ItemType Directory -Force "$payload\Native-LAN"|Out-Null
 foreach($n in 'NativeSeat32.dll','NativeSeat64.dll','SDS-Injector32.exe','SDS-Injector64.exe','SDS-NativeRunner.exe'){Copy-Item "$Tools\$n" "$payload\Native-LAN\$n" -Force}
 $rows=@(Get-ChildItem $payload -File -Recurse|ForEach-Object {[pscustomobject]@{path=$_.FullName.Substring($dist.Length+1);sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash}});$rows|ConvertTo-Json|Set-Content "$dist\Payload-Hashes.json" -Encoding UTF8
 $root=Join-Path $Tools 'Arcade4 fixture with spaces';$base="$root\SunshineDualScreen";New-Item -ItemType Directory -Force "$base\Native-LAN","$base\Native-Scripts","$base\config"|Out-Null
