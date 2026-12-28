@@ -23,3 +23,7 @@ D:\RetroBatLink\SDS-backups\SDS-Audio3-*.
 Sonic Drift 2's check-cartridge link error remains under investigation.
 Windows device/stream behavior must be verified on the host PC.
 Corresponding modified host source is included; upstream GPLv3 license applies.
+
+Select+Start: 100 ms hold with 25 ms polling in recognized installed game-pair
+launchers. Originals are backed up and restored by Undo. Emulator shutdown can
+take longer than the hold threshold. Frontend and Resume scripts are retained.

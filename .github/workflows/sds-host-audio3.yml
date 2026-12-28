@@ -53,12 +53,13 @@ jobs:
           }
           $hashes=@{}
           $hashes['payload\SunshineDualScreen.exe']=(Get-FileHash sds-host-kit/payload/SunshineDualScreen.exe).Hash
+          $hashes['ExitShortcut.ps1']=(Get-FileHash sds-host-kit/ExitShortcut.ps1).Hash
           $hashes['Collect-Audio3.ps1']=(Get-FileHash sds-host-kit/Collect-Audio3.ps1).Hash
           $hashes|ConvertTo-Json|Set-Content sds-host-kit/payload/hashes.json
           (Get-FileHash sds-host-kit/payload/SunshineDualScreen.exe).Hash|Add-Content sds-host-kit/payload/previous-host-hashes.txt
           & ./sds-host-kit/tests/Installer.Tests.ps1 -Kit ./sds-host-kit
           New-Item -ItemType Directory -Force package/payload|Out-Null
-          Copy-Item sds-host-kit/*.bat,sds-host-kit/Setup.ps1,sds-host-kit/Collect-Audio3.ps1,sds-host-kit/README.txt package/
+          Copy-Item sds-host-kit/*.bat,sds-host-kit/Setup.ps1,sds-host-kit/ExitShortcut.ps1,sds-host-kit/Collect-Audio3.ps1,sds-host-kit/README.txt,sds-host-kit/build-msys.sh package/
           Copy-Item sds-host-kit/payload/* package/payload/
           Copy-Item sds-host-kit/Source.zip package/SDS-Audio3-Source.zip
           Copy-Item sds-host-kit/build-src/source/multi/LICENSE package/LICENSE

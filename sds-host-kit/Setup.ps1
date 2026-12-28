@@ -14,7 +14,9 @@ foreach($f in $expected.PSObject.Properties){if(!(Test-Path -LiteralPath "$PSScr
 $hostFile="$base\SunshineDualScreen.exe"
 $accepted=@(Get-Content "$PSScriptRoot\payload\previous-host-hashes.txt")
 if(!(Test-Path $hostFile) -or (Get-FileHash $hostFile).Hash -notin $accepted){throw 'Installed host differs from the verified Stability 024 baseline. No files changed. Send Collect-Audio.bat output before replacing it.'}
-$targets=@($hostFile,"$base\Collect-Audio3.ps1")
+ . "$PSScriptRoot\ExitShortcut.ps1"
+$shortcutPlans=@(Get-SDSExitShortcutPlans $base)
+$targets=@($hostFile,"$base\Collect-Audio3.ps1")+@($shortcutPlans|Where-Object changed|ForEach-Object {$_.path})
 $tp=Test-Path "$base\TeknoParrot-SDS.json"
 $entries=@();$missing=@();$systems=$null;$override=$null
 if($tp){
@@ -55,6 +57,10 @@ $state|ConvertTo-Json -Depth 4|Set-Content "$b\state.json" -Encoding UTF8
 try{
  Copy-Verified "$PSScriptRoot\payload\SunshineDualScreen.exe" $hostFile
  Copy-Verified "$PSScriptRoot\Collect-Audio3.ps1" "$base\Collect-Audio3.ps1"
+ foreach($p in $shortcutPlans){
+  if($p.changed){[IO.File]::WriteAllText($p.path,$p.text,[Text.UTF8Encoding]::new($false))}
+  Write-Host "100 ms Select+Start / 25 ms polling: $([IO.Path]::GetFileName($p.path))"
+ }
  if($tp){
   $systems.Save("$es\es_systems.cfg");$override.Save($overridePath)
   [IO.File]::WriteAllLines("$es\collections\custom-teknoparrot.cfg",[string[]]$entries,[Text.UTF8Encoding]::new($false))

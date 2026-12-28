@@ -20,6 +20,9 @@ ENV
 # Use the already-audited source list and compiler defines, failing on any error.
 python - <<'PY'
 from pathlib import Path
+# Current WinPthreads provides these SDK time entry points itself.
+p=Path('multi/src/compat.c')
+s=p.read_text();s=s[:s.index('int clock_gettime64(')];p.write_text(s)
 p=Path('compile')
 s=p.read_text()
 s=s.replace('|| { echo "$F"; grep \'error:\' $o.log|head -2; }','|| { cat $o.log; exit 1; }')
