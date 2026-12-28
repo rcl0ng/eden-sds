@@ -1,0 +1,11 @@
+Repository: https://github.com/rcl0ng/eden-sds/tree/sds-native-lan/sds-arcade4
+Workflow: .github/workflows/sds-arcade4.yml
+MSVC x64/x86 helpers; MinHook dependency pinned in CMakeLists.txt.
+The host EXE is not replaced. Required installed host SHA256:
+A102AD483A9B800C2631944F16738FCD854B12B0A9B3F83FD90DD70D99325707
+
+SDS-Arcade4-Source.zip includes complete helper source, tests, scripts, workflow,
+licenses and installer source. Build using CMake on Windows, x64 and Win32.
+The CI tests both bitnesses, controller isolation, native loopback, original core
+network behavior, managed/native UI separation, live small dumps and rollback.
+No game files, BIOS, keys or firmware are distributed.

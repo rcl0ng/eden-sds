@@ -23,6 +23,10 @@ public static class SDSNativeWindows {
 
  public static int ForegroundPid(){uint p;GetWindowThreadProcessId(GetForegroundWindow(),out p);return (int)p;}
 
+ public static bool RaiseGame(int pid,int frontend){
+  IntPtr game=IntPtr.Zero;long best=0;EnumWindows((w,x)=>{uint p;Rect r;GetWindowThreadProcessId(w,out p);if(IsWindowVisible(w)&&GetWindow(w,4)==IntPtr.Zero){if(p==frontend&&frontend!=0)SetWindowPos(w,new IntPtr(1),0,0,0,0,0x0001|0x0002|0x0010);if(p==pid&&GetClientRect(w,out r)){long area=(long)r.r*r.b;if(area>best){best=area;game=w;}}}return true;},IntPtr.Zero);
+  return game!=IntPtr.Zero&&SetWindowPos(game,IntPtr.Zero,0,0,0,0,0x0001|0x0002|0x0010|0x0040);
+ }
  public static bool FocusLaunch(int pid,int frontend,int root1,int root2){
   IntPtr target=IntPtr.Zero;long best=0;EnumWindows((w,x)=>{uint p;Rect r;GetWindowThreadProcessId(w,out p);if(p==pid&&IsWindowVisible(w)&&GetWindow(w,4)==IntPtr.Zero&&GetClientRect(w,out r)){long area=(long)r.r*r.b;if(area>best){best=area;target=w;}}return true;},IntPtr.Zero);
   if(target==IntPtr.Zero)return false;IntPtr fg=GetForegroundWindow();uint fgPid;uint fgThread=GetWindowThreadProcessId(fg,out fgPid);
@@ -175,8 +179,9 @@ try{
      if($Kind -eq 'arcade'){
       $front=@($all|Where-Object {$_.Name -eq 'emulationstation.exe' -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)}|Select-Object -First 1)
       $frontPid=if($front.Count){[int]$front[0].ProcessId}else{0}
+      $raised=[SDSNativeWindows]::RaiseGame($found,$frontPid);Write-NativeLog "P1 launch stacking PID=$found above frontend=$frontPid result=$raised; no activation."
       $allow=@(0,$found,$frontPid,[int]$owned[1],[int]$owned[2]) -contains $fg
-      if(!$allow){$focusDone=$true;Write-NativeLog "P1 launch handoff deferred: desktop PID=$fg owns focus; no focus change."}
+      if(!$allow){$focusDone=$true;Write-NativeLog "P1 launch handoff deferred: desktop PID=$fg owns focus; stacking only, no focus change."}
       else{$focused=[SDSNativeWindows]::FocusLaunch($found,$frontPid,[int]$owned[1],[int]$owned[2]);Write-NativeLog "P1 launch handoff attempt=$focusAttempts PID=$found foreground-before=$fg result=$focused";if($focused -or $focusAttempts -ge 6){$focusDone=$true}else{$focusAfter=(Get-Date).AddSeconds(1)}}
      }else{$focusDone=$true;$focused=[SDSNativeWindows]::Focus($found);Write-NativeLog "P1 foreground handoff PID=$found result=$focused"}
     }
