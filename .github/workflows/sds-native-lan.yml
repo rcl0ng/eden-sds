@@ -80,3 +80,24 @@ jobs:
         with:
           path: sds-host-kit/build-src/source/cmake-build-link
           key: sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-${{ github.run_id }}
+  installer-powershell51:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse all scripts and test transactional install and undo
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-native-kit -Recurse -Filter *.ps1|ForEach-Object{
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+          & ./sds-native-kit/tests/Installer.Tests.ps1 -Kit ./sds-native-kit
+  installer-pwsh7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test transactional install and undo
+        shell: pwsh
+        run: '& ./sds-native-kit/tests/Installer.Tests.ps1 -Kit ./sds-native-kit'

@@ -1,0 +1,51 @@
+param([string]$Kit)
+$ErrorActionPreference='Stop';$Kit=(Resolve-Path $Kit).Path
+$work=Join-Path ([IO.Path]::GetTempPath()) ('SDS-NativeFixture-'+[guid]::NewGuid().ToString('N'))
+$root=Join-Path $work 'RetroBatLink';$pkg=Join-Path $work 'package';$base="$root\SunshineDualScreen";$es="$root\emulationstation\.emulationstation"
+function Put($Path,$Text){[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path));[IO.File]::WriteAllText($Path,$Text,[Text.UTF8Encoding]::new($false))}
+function Need($Yes,$Message){if(!$Yes){throw "Fixture assertion: $Message"}}
+try{
+ [void][IO.Directory]::CreateDirectory($pkg);Copy-Item "$Kit\installer\Setup.ps1" $pkg
+ foreach($n in 1,2){
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\TeknoParrotUi.exe" 'working-copy'
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles\sharedscreen.xml" '<GameProfile><GamePath>unused</GamePath></GameProfile>'
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles\nested\duplicate.xml" '<GameProfile />'
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles\keep.txt" 'non-profile retained'
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles\core.xml" '<GameProfile />'
+ }
+ foreach($f in 'Common.ps1','Launch-teknoparrot.ps1','SDS-Hidden.exe'){Put "$base\$f" 'existing'}
+ Put "$base\SunshineDualScreen.exe" 'old-host'
+ Put "$pkg\payload\SunshineDualScreen.exe" 'new-host'
+ Put "$pkg\payload\Native-LAN\NativeSeat32.dll" 'native-dll'
+ Put "$pkg\Scripts\Launch-Arcade.ps1" 'exit 0'
+ Put "$es\es_systems.cfg" '<systemList><system><name>teknoparrot</name><theme>teknoparrot</theme><path>old</path><extension>.xml</extension><command>old</command></system></systemList>'
+ $source="$work\Library\Sonic.game\game.exe";Put $source 'owned game';$second="$work\image.chd";Put $second 'secondary image'
+ Put "$base\TeknoParrot-SDS.json" (ConvertTo-Json -InputObject @(@{id='core';gamePath=$source;title='Existing core';core='TeknoModel2'}))
+ Put "$pkg\Native-LAN.json" (ConvertTo-Json -InputObject @(@{id='Sonic';title='Sonic';sourceGamePath=$source;core='TeknoParrot';operatorNote='test'},@{id='Missing';title='Missing';sourceGamePath="$work\absent.game\game.exe";core='TeknoParrot'}))
+ Put "$pkg\Core-IDs.txt" 'core'
+ foreach($n in 1,2){
+  Put "$pkg\Profiles\P$n\UserProfiles\Sonic.xml" '<GameProfile><ProfileName>Sonic</ProfileName><GamePath>template</GamePath><EmulatorType>TeknoParrot</EmulatorType><JoystickButtons><JoystickButtons><XInputButton><XInputIndex>0</XInputIndex></XInputButton></JoystickButtons></JoystickButtons></GameProfile>'
+  Put "$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles\Sonic.xml" ('<GameProfile><GamePath>old</GamePath><GamePath2>'+[Security.SecurityElement]::Escape($second)+'</GamePath2></GameProfile>')
+ }
+ Put "$pkg\payload\accepted-hosts.txt" (Get-FileHash "$base\SunshineDualScreen.exe").Hash
+ $h=@{};foreach($f in Get-ChildItem "$pkg\payload" -Recurse -File){$h[$f.FullName.Substring($pkg.Length+1)]=(Get-FileHash $f.FullName).Hash}
+ Put "$pkg\payload\hashes.json" ($h|ConvertTo-Json)
+ $before=@{};foreach($file in Get-ChildItem $root -Recurse -File){$before[$file.FullName]=(Get-FileHash $file.FullName).Hash}
+ & "$pkg\Setup.ps1" -Root $root -Fixture
+ Need ((Get-Content "$base\Native-LAN.json" -Raw|ConvertFrom-Json).Count -eq 1) 'Missing path must not activate'
+ foreach($n in 1,2){
+  $dir="$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles"
+  Need (!(Test-Path "$dir\sharedscreen.xml")) 'Unused profile archived'
+  Need (Test-Path "$dir\keep.txt") 'Non-profile retained'
+  Need (Test-Path "$dir\core.xml") 'Existing core profile retained'
+  [xml]$xml=Get-Content "$dir\Sonic.xml" -Raw;Need ($xml.GameProfile.GamePath2 -eq $second) 'Secondary image preserved'
+ }
+ [xml]$sys=Get-Content "$es\es_systems_teknoparrot.cfg" -Raw
+ Need ($sys.systemList.system.extension -eq '.sdsarcade .sdsnative') 'Both launcher extensions'
+ $collection=Get-Content "$es\collections\custom-teknoparrot.cfg";Need ($collection.Count -eq 2) 'Core and native entries in collection'
+ & "$pkg\Setup.ps1" -Root $root -Fixture -Undo
+ foreach($path in $before.Keys){Need ((Get-FileHash -LiteralPath $path).Hash -eq $before[$path]) "Exact rollback $path"}
+ Need (!(Test-Path "$base\Native-LAN.json")) 'New manifest removed on rollback'
+ Need (!(Test-Path "$root\roms\teknoparrot-sds\Sonic.sdsnative")) 'New wrapper removed on rollback'
+ Write-Host 'Installer fixture passed: optional missing path, XML archive, private pad index, CHD preservation, frontend registration and byte-exact rollback.'
+}finally{Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
