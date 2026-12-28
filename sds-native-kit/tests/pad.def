@@ -1,0 +1,6 @@
+LIBRARY PadFixture
+EXPORTS
+ XInputGetState
+ XInputGetCapabilities
+ XInputSetState
+ XInputEnable
