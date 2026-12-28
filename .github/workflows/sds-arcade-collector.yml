@@ -1,0 +1,17 @@
+name: SDS read-only arcade collector
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-arcade-collector/**', '.github/workflows/sds-arcade-collector.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify standalone collector on Windows PowerShell 5.1
+        shell: powershell
+        run: '& ./sds-arcade-collector/Test-Collector.ps1'
