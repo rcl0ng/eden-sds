@@ -1530,9 +1530,7 @@ namespace nvhttp {
     // no active sessions we could be interfering with.
     const bool no_active_sessions {rtsp_stream::session_count() == 0};
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
-      const bool sds_new_session=appid>0 && current_appid==0;
-    if(sds_new_session){rtsp_stream::terminate_sessions();sds::fresh();}
-    host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+      host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args);
     // Moonlight Android deliberately sends a constant protocol uniqueid.
