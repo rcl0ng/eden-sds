@@ -5,6 +5,8 @@ cat source/part-* > Source.zip
 printf '%s  %s\n' "$(cat source.sha256)" Source.zip | sha256sum -c -
 unzip -oq Source.zip -d build-src
 cd build-src/source
+# Linux's header-case aliases recurse on Windows' case-insensitive filesystem.
+find shims -type f ! -name defs.h -delete
 curl -fL --retry 3 https://github.com/LizardByte/build-deps/releases/download/v2026.910.121303/Windows-AMD64-ffmpeg.tar.gz -o ffmpeg.tar.gz
 printf '%s  %s\n' ee79a7a295e8fbd24305a3f4ec94a06f550e0b52f49cb1c4535f649e2dd8b234 ffmpeg.tar.gz | sha256sum -c -
 tar xzf ffmpeg.tar.gz
