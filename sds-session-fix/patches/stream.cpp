@@ -2317,9 +2317,8 @@ namespace stream {
       session.audioThread = std::jthread {audioThread, &session};
       session.videoThread = std::jthread {videoThread, &session};
 
-      session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
-      started=true;
+
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
         platf::streaming_will_start();
@@ -2328,6 +2327,8 @@ namespace stream {
 #endif
       }
 
+      started=true;
+      session.state.store(state_e::RUNNING,std::memory_order_release);
       return 0;
     }
 
