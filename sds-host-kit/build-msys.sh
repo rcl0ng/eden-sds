@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd sds-host-kit
+cat source/part-* > Source.zip
+printf '%s  %s\n' "$(cat source.sha256)" Source.zip | sha256sum -c -
+unzip -q Source.zip -d build-src
+cd build-src/source
+curl -fL --retry 3 https://github.com/LizardByte/build-deps/releases/download/v2026.910.121303/Windows-AMD64-ffmpeg.tar.gz -o ffmpeg.tar.gz
+printf '%s  %s\n' ee79a7a295e8fbd24305a3f4ec94a06f550e0b52f49cb1c4535f649e2dd8b234 ffmpeg.tar.gz | sha256sum -c -
+tar xzf ffmpeg.tar.gz
+mkdir -p ucrt64/include
+# MinHook headers use this casing in Sunshine; the package provides MinHook.h.
+cp /ucrt64/include/MinHook.h ucrt64/include/ 2>/dev/null || cp /ucrt64/include/minhook/MinHook.h ucrt64/include/
+cat > env <<'ENV'
+export V=/ucrt64
+export CC=gcc CXX=g++
+ENV
+# Use the already-audited source list and compiler defines, failing on any error.
+python - <<'PY'
+from pathlib import Path
+p=Path('compile')
+s=p.read_text().replace('-O0 -g0','-O1 -g0')
+s=s.replace('|| { echo "$F"; grep \'error:\' $o.log|head -2; }','|| { cat $o.log; exit 1; }')
+p.write_text(s)
+PY
+mkdir -p cmake-build-link dist
+while read -r f; do
+  echo "Compiling $f"
+  FLAGS='' bash compile "$f"
+done < sources.txt
+# Keep optional MSVC/MinGW ABI duplicates confined to the existing compatibility bridge.
+g++ -static -s -o dist/SunshineDualScreen.exe cmake-build-link/*.o \
+ -Wl,--allow-multiple-definition,--gc-sections,--start-group \
+ -L/ucrt64/lib -Lffmpeg/lib \
+ -lavcodec -lavutil -lswscale -lcbs -lx264 -lx265 -lSvtAv1Enc -lhdr10plus -lvpl \
+ -lboost_log_setup-mt -lboost_log-mt -lboost_filesystem-mt -lboost_thread-mt \
+ -lboost_chrono-mt -lboost_atomic-mt -lboost_program_options-mt -lboost_process-mt \
+ -lopus -lminhook -lminiupnpc $(pkg-config --static --libs libcurl openssl) \
+ -lwldap32 -lavrt -ld3d11 -ld3dcompiler -ldwmapi -ldxgi -liphlpapi -lksuser \
+ -lntdll -lsetupapi -lshlwapi -lsynchronization -luserenv -lws2_32 -lwsock32 \
+ -lwtsapi32 -lversion -lole32 -loleaut32 -lwinmm -luuid -lmfplat -lmfuuid \
+ -lstrmiids -lcrypt32 -lcryptui -lbcrypt -lsecur32 -lgdi32 -lshcore -ldbghelp \
+ -lcfgmgr32 -ldxguid -ldnsapi -ladvapi32 -lwininet -lwinhttp -lpowrprof \
+ -lruntimeobject -lmmdevapi -lwlanapi -lssp -lwinpthread -lkernel32 -luser32 \
+ -lshell32 -ladvapi32 -lole32 -Wl,--end-group
+# Route contract: all original consoles, new Gear seats, and nested TP cores.
+g++ -std=c++20 -I multi/src ../../tests/routes.cpp -o routes.exe
+./routes.exe
+cp dist/SunshineDualScreen.exe ../../payload/
+objdump -p dist/SunshineDualScreen.exe > ../../payload/pe-imports.txt
