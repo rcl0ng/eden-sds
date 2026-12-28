@@ -10,10 +10,13 @@ try{
  while(!(Test-Path $result) -and !$p.HasExited -and (Get-Date) -lt $until){Start-Sleep -Milliseconds 100}
  if(!(Test-Path $result)){throw 'Handoff root failed'}
  $ids=([IO.File]::ReadAllText($result).Trim() -split ' ');$rootId=[int]$ids[0];$childId=[int]$ids[1]
- Start-Sleep -Milliseconds 1800
+ $published=$false;$until=(Get-Date).AddSeconds(8);$members=@()
+ while(!$p.HasExited -and (Get-Date) -lt $until){
+  try{$members=@([IO.File]::ReadAllLines($pidfile+'.members'));$published=($members.Count -gt 1 -and $members[0] -eq [string]$rootId -and $members -contains [string]$childId -and !(Get-Process -Id $rootId -ErrorAction SilentlyContinue))}catch{}
+  if($published){break};Start-Sleep -Milliseconds 100
+ }
  if($p.HasExited -or !(Get-Process -Id $childId -ErrorAction SilentlyContinue)){throw 'Root exit killed live owned child'}
- if(Get-Process -Id $rootId -ErrorAction SilentlyContinue){throw 'Fixture root did not exit'}
- $members=[IO.File]::ReadAllLines($pidfile+'.members');if($members[0] -ne [string]$rootId -or $members -notcontains [string]$childId){throw 'Job members not published after root exit'}
+ if(!$published){Write-Host "Expected root=$rootId child=$childId published=[$($members -join ',')]";Get-Content "$Tools\lifetime.log";throw 'Job members not published after root exit'}
  $p.StandardInput.WriteLine('quit');$p.StandardInput.Flush();if(!$p.WaitForExit(10000)){throw 'Runner quit timeout'}
  if(Get-Process -Id $childId -ErrorAction SilentlyContinue){throw 'Owned child survived explicit quit'}
  if((Get-Content "$Tools\lifetime.log" -Raw) -notmatch 'UI root exited'){throw 'Root exit not logged'}

@@ -5,7 +5,7 @@
 #include <atomic>
 #include <unordered_map>
 static BOOL CALLBACK closewin(HWND w,LPARAM pid){DWORD p=0;GetWindowThreadProcessId(w,&p);if(p==(DWORD)pid)PostMessageW(w,WM_CLOSE,0,0);return TRUE;}
-static std::atomic<bool> quit{false};
+static std::atomic<int> quit{0};
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
  int count=0;auto a=CommandLineToArgvW(GetCommandLineW(),&count);if(count<5)return 2;
  std::wstring exe=a[1],cwd=a[2],pidfile=a[3],args=a[4];LocalFree(a);
@@ -22,7 +22,15 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
  {HANDLE f=CreateFileW(pidfile.c_str(),GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){auto s=std::to_string(pi.dwProcessId);DWORD n;WriteFile(f,s.data(),(DWORD)s.size(),&n,0);CloseHandle(f);}}
  logline(L"job root ready PID="+std::to_wstring(pi.dwProcessId));ResumeThread(pi.hThread);CloseHandle(pi.hThread);
  
- std::thread input([]{char b[32];DWORD n;auto h=GetStdHandle(STD_INPUT_HANDLE);while(ReadFile(h,b,sizeof(b),&n,0)&&n){quit=true;break;}quit=true;});input.detach();
+ std::thread input([]{
+  char b[64];DWORD n=0;auto h=GetStdHandle(STD_INPUT_HANDLE);std::string pending;
+  while(ReadFile(h,b,sizeof(b),&n,0)&&n){
+   pending.append(b,n);if(pending.rfind("\xEF\xBB\xBF",0)==0)pending.erase(0,3);
+   size_t end;while((end=pending.find('\n'))!=pending.npos){auto line=pending.substr(0,end);pending.erase(0,end+1);if(!line.empty()&&line.back()=='\r')line.pop_back();if(line=="quit"){logline(L"launcher stdin command=quit");quit=1;return;}if(!line.empty())logline(L"launcher stdin ignored non-quit line bytes="+std::to_wstring(line.size()));}
+   if(pending.size()>1024)pending.clear();
+  }
+  logline(L"launcher stdin closed/error="+std::to_wstring(GetLastError()));quit=2;
+ });input.detach();
  // A UI root may hand off to a child game and exit normally. Keep the owned
  // job alive until all its processes exit, or the launcher requests cleanup.
  auto members=[&](){std::vector<DWORD> ids;struct {JOBOBJECT_BASIC_PROCESS_ID_LIST list;ULONG_PTR extra[511];} data{};
@@ -42,7 +50,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
  for(;;){
   auto ids=poll();
   if(!rootReported&&WaitForSingleObject(pi.hProcess,0)==WAIT_OBJECT_0){GetExitCodeProcess(pi.hProcess,&rootCode);rootReported=true;logline(L"UI root exited PID="+std::to_wstring(pi.dwProcessId)+L" code="+std::to_wstring(rootCode)+L" owned-members="+std::to_wstring(ids.size())+L"; child job retained while alive");}
-  if(quit){reason=L"launcher stdin quit/closed";break;}
+  if(quit){reason=quit==1?L"launcher quit command":L"launcher stdin closed/error";break;}
   if(ids.empty()){reason=L"owned job empty";break;}
   Sleep(100);
  }
