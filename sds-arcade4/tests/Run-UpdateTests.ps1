@@ -6,7 +6,7 @@ $rows=@(Get-ChildItem $payload -File -Recurse|ForEach-Object {[pscustomobject]@{
 $root=Join-Path $Tools 'Arcade4 fixture with spaces';$base="$root\SunshineDualScreen";New-Item -ItemType Directory -Force "$base\Native-LAN","$base\Native-Scripts","$base\config"|Out-Null
 Copy-Item $HostFile "$base\SunshineDualScreen.exe"
 foreach($n in 'NativeSeat32.dll','NativeSeat64.dll','SDS-Injector32.exe','SDS-Injector64.exe','SDS-NativeRunner.exe'){Copy-Item "$OldTools\$n" "$base\Native-LAN\$n"}
-Copy-Item "$dist\Baseline-Launcher.ps1" "$base\Native-Scripts\Launch-TeknoParrot-Native.ps1"
+[IO.File]::WriteAllText("$base\Native-Scripts\Launch-TeknoParrot-Native.ps1",[IO.File]::ReadAllText("$dist\Baseline-Launcher.ps1").Replace("`r`n","`n"),[Text.UTF8Encoding]::new($false))
 $before=@{};Get-ChildItem $root -File -Recurse|ForEach-Object {$before[$_.FullName]=(Get-FileHash $_.FullName -Algorithm SHA256).Hash}
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dist\Setup.ps1" -Root $root
 if($LASTEXITCODE){throw 'Install failed'}

@@ -1,0 +1,39 @@
+name: SDS Arcade4 final update validation
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-arcade4/tests/Run-UpdateTests.ps1', 'sds-arcade4/distribution/**', '.github/workflows/sds-arcade4-final.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch tested helper binaries and current host
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52393904981 -R rcl0ng/eden-sds -n SDS-Arcade4-helpers -D native-payload
+          if($LASTEXITCODE){throw 'Arcade4 helpers unavailable'}
+          gh run download 52379481064 -R rcl0ng/eden-sds -n SDS-Stability3-helpers -D old-tools
+          if($LASTEXITCODE){throw 'Old helpers unavailable'}
+          gh run download 52379481064 -R rcl0ng/eden-sds -n SDS-Stability3-host-Windows-x64 -D current-host
+          if($LASTEXITCODE){throw 'Host unavailable'}
+          Remove-Item 'native-payload/Arcade4 fixture with spaces' -Recurse -Force -ErrorAction SilentlyContinue
+      - name: Parse Windows PowerShell 5.1 scripts
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-arcade4 -Recurse -Filter *.ps1|ForEach-Object{
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+      - name: Verify update, C# launcher helper, x86/x64 stall dumps and rollback
+        shell: powershell
+        run: '& ./sds-arcade4/tests/Run-UpdateTests.ps1 -Tools ./native-payload -OldTools ./old-tools -HostFile ./current-host/SunshineDualScreen.exe'
