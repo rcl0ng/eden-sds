@@ -339,12 +339,12 @@ namespace sds {
   std::string monitor(int n){std::lock_guard lock(guard);return n>=1&&n<=2?monitors[n-1]:"";}
   void fresh(){
     std::lock_guard lock(guard);seats.fresh();placement_revision=seats.epoch();
-    for(int n:{1,2})std::remove(("config/p"+std::to_string(n)+".online").c_str());
+    for(int n:{1,2})for(auto suffix:{".online",".pid",".audio.pid",".native.active"})std::remove(("config/p"+std::to_string(n)+suffix).c_str());
     log("Fresh session epoch="+std::to_string(seats.epoch())+" starter will be P1; display/audio/pad roles reset");
   }
   void end(const char* reason){
     std::lock_guard lock(guard);seats.end();placement_revision=seats.epoch();
-    for(int n:{1,2})std::remove(("config/p"+std::to_string(n)+".online").c_str());
+    for(int n:{1,2})for(auto suffix:{".online",".pid",".audio.pid",".native.active"})std::remove(("config/p"+std::to_string(n)+suffix).c_str());
     log("Session ended epoch="+std::to_string(seats.epoch())+" reason="+reason+"; prior client reservations cleared");
   }
   bool reserve(std::uint32_t request,const std::string& identity){
