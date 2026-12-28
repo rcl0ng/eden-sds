@@ -24,12 +24,23 @@ jobs:
           }
           New-Item -ItemType Directory -Force native-payload|Out-Null
           Copy-Item build-x64/Release/*.exe,build-x64/Release/*.dll,build-Win32/Release/*.exe,build-Win32/Release/*.dll native-payload/
+      - name: Compile .NET Framework UI probe
+        shell: powershell
+        run: |
+          foreach($bits in 32,64){
+            $platform=if($bits -eq 32){'x86'}else{'x64'}
+            & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:$platform /out:"native-payload/ManagedUi$bits.exe" sds-arcade-update/tests/ManagedUi.cs
+            if($LASTEXITCODE){throw 'Managed fixture compilation failed'}
+          }
       - name: Verify private pads, pipes, UDP and child injection
         shell: powershell
         run: '& ./sds-arcade-update/tests/Run-NativeTests.ps1 -Tools ./native-payload'
       - name: Verify UI isolation and input-only mode
         shell: powershell
         run: '& ./sds-arcade-update/tests/Run-ArcadeTests.ps1 -Tools ./native-payload'
+      - name: Verify .NET Framework UI process list
+        shell: powershell
+        run: '& ./sds-arcade-update/tests/Run-ArcadeTests.ps1 -Tools ./native-payload -Managed'
       - name: Parse Windows PowerShell 5.1 scripts
         shell: powershell
         run: |
