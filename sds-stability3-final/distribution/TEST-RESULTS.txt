@@ -1,0 +1,26 @@
+AUTOMATED VALIDATION - PASSED
+Core source commit 9d692fd05f7060f80f17c215edd5a39d9c5a83e6
+Windows build run 52379481064, helper and host jobs successful.
+- Private controller states, ordinal/extended state, keystrokes and rumble.
+- Native private IPC/UDP, owned child injection and cleanup.
+- Native/managed UI isolation; unrelated stock UI remains visible.
+- core-input retains emulator-core networking with one private controller.
+- Crash probe produced an MDMP dump; button-release gate tests passed.
+- Host compiled with native route and seat checks.
+
+Final integration commit 6172e504ec13869ab535fab28fb49024f062d478
+Windows PowerShell 5.1 final installer run 52380692236 - PASSED.
+- Scripts parse; 70 player XML profiles map logical XInput 0.
+- Fullscreen fields updated; cabinet and network fields preserved.
+- Flycast settings preserve separate ports and unrelated settings.
+- PS1/PS2 widescreen toggles preserve existing SIO/network values.
+- Actual GC wrapper tested against ISO and CISO metadata fixtures; 1080/Kirby
+  settings active during original launcher and restored byte-exactly afterward.
+- Stock Double Dash and LAN Edition unchanged; interrupted journal recovery.
+- Independent copy completion verification and completed-copy reuse.
+- Actual Test2 host upgraded to the actual Stability3 host; rollback restores
+  all original bytes, including configs rewritten during a session.
+
+These are automated fixtures, not physical Moonlight/controller/game tests.
+Xenia, Manx TT, Sonic and widescreen changes require RC's next hardware tests.
+Underlying SDS crash cause remains unproven until a real crash dump is captured.
