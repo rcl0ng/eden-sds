@@ -6,6 +6,9 @@
 #include <chrono>
 static int fail(const std::string& m){logline(L"PROBE FAIL "+wide(m.c_str()));return 2;}
 int wmain(int c,wchar_t** a){
+ if(c==3&&std::wstring(a[1])==L"hold"){
+  std::ofstream out(a[2]);out<<GetCurrentProcessId();out.close();Sleep(30000);return 0;
+ }
  if(c==3&&std::wstring(a[1])==L"child"){
   bool loaded=GetModuleHandleW(sizeof(void*)==8?L"NativeSeat64.dll":L"NativeSeat32.dll")!=0;
   std::ofstream out(a[2]);out<<(loaded?"child-injected":"NOT-injected");return loaded?0:1;
@@ -21,6 +24,7 @@ int wmain(int c,wchar_t** a){
  SOCKET s=socket(AF_INET,SOCK_DGRAM,0);sockaddr_in bindaddr{};bindaddr.sin_family=AF_INET;bindaddr.sin_port=htons(42193);if(bind(s,(sockaddr*)&bindaddr,sizeof(bindaddr)))return fail("bind");
  int len=sizeof(bindaddr);getsockname(s,(sockaddr*)&bindaddr,&len);in_addr expected{};inet_pton(AF_INET,seat==1?"127.0.0.2":"127.0.0.3",&expected);if(bindaddr.sin_addr.s_addr!=expected.s_addr)return fail("virtual bind address");
  ULONG size=0;GetAdaptersInfo(nullptr,&size);std::vector<char> buffer(size);auto adapters=(IP_ADAPTER_INFO*)buffer.data();if(GetAdaptersInfo(adapters,&size)||std::string(adapters->IpAddressList.IpAddress.String)!=(seat==1?"127.0.0.2":"127.0.0.3"))return fail("adapter identity");
+ if(adapters->AddressLength!=6||adapters->Address[0]!=2||adapters->Address[5]!=seat)return fail("unique cabinet MAC");
  DWORD timeout=15000;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char*)&timeout,sizeof(timeout));BOOL yes=TRUE;setsockopt(s,SOL_SOCKET,SO_BROADCAST,(char*)&yes,sizeof(yes));
  sockaddr_in dest{};dest.sin_family=AF_INET;dest.sin_port=htons(42193);dest.sin_addr.s_addr=INADDR_BROADCAST;
  if(seat==1){std::this_thread::sleep_for(std::chrono::seconds(2));if(sendto(s,"request",7,0,(sockaddr*)&dest,sizeof(dest))!=7)return fail("broadcast send");}
@@ -31,6 +35,7 @@ int wmain(int c,wchar_t** a){
   if(!CreateProcessW(child.c_str(),cmd.data(),0,0,FALSE,0,0,0,&si,&pi))return fail("child create");
   WaitForSingleObject(pi.hProcess,15000);DWORD code=9;GetExitCodeProcess(pi.hProcess,&code);CloseHandle(pi.hThread);CloseHandle(pi.hProcess);if(code)return fail("cross-bitness child");
  }
- std::ofstream out(result);out<<"PASS seat="<<seat<<" private-pad pipe-namespace loopback-request-reply adapter-identity";out.close();
+ std::ofstream out(result);out<<"PASS seat="<<seat<<" private-pad pipe-namespace loopback-request-reply adapter-identity unique-MAC";out.close();
  CloseHandle(pipe);closesocket(s);return 0;
 }
+
