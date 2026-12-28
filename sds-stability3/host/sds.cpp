@@ -132,13 +132,13 @@ namespace sds {
         if(wasGame&&!game){input::frontend_handoff();returnFocus=true;returnAfter=GetTickCount64()+400;log("Game exit: retaining devices and session; frontend reacquisition pending");}
         wasGame=game;
         if(returnFocus&&!game&&w.handles[0]&&GetTickCount64()>=returnAfter){
-          HWND h=w.handles[0];DWORD_PTR response=0;
-          if(SendMessageTimeoutW(h,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response)){
-            ShowWindowAsync(h,SW_RESTORE);BOOL focused=SetForegroundWindow(h);
-            if(GetForegroundWindow()==h){SendMessageTimeoutW(h,WM_ACTIVATEAPP,TRUE,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response);SendMessageTimeoutW(h,WM_SETFOCUS,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response);returnFocus=false;}
-            log("Frontend reacquisition PID="+std::to_string(w.ids[0])+" foreground="+std::to_string(GetForegroundWindow()==h)+" request="+std::to_string(focused));
-          }
-          returnAfter=GetTickCount64()+1500;
+          returnFocus=false;HWND h=w.handles[0];DWORD_PTR response=0;
+          // Respect intentional focus on another desktop app. Do not steal it back.
+          if(GetForegroundWindow()==h&&SendMessageTimeoutW(h,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response)){
+            SendMessageTimeoutW(h,WM_ACTIVATEAPP,TRUE,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response);
+            SendMessageTimeoutW(h,WM_SETFOCUS,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,100,&response);
+            log("Frontend handoff: RetroBat already foreground; activation refreshed, pads retained");
+          }else log("Frontend handoff: desktop focus retained; click RetroBat when ready");
         }
         report("P1 "+describe(t.bounds[0])+" P2 "+describe(t.bounds[1])+
           (game?" game active":w.handles[0]?" menu detected":" waiting for Link EmulationStation"));
@@ -183,7 +183,7 @@ namespace sds {
           if(!SetWindowPos(h,HWND_TOP,x,y,width,height,SWP_ASYNCWINDOWPOS|SWP_FRAMECHANGED|SWP_SHOWWINDOW|(k?SWP_NOACTIVATE:0))){
             log(label+" move error "+std::to_string(GetLastError()));
           }
-          if(!k&&tries[k]<=2)SetForegroundWindow(h);
+          if(!k&&tries[k]<=2&&(GetForegroundWindow()==h||GetForegroundWindow()==nullptr))SetForegroundWindow(h);
         }
       }
     }
