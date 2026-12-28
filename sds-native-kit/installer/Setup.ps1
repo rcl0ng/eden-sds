@@ -43,14 +43,14 @@ foreach($game in $core){
 }
 foreach($game in $native){
  $source=[string]$game.sourceGamePath
- if($game.id -eq 'Daytona3NSE' -and !(Test-Path -LiteralPath $source -PathType Leaf)){
+ if($game.id -eq 'Daytona3NSE' -and ([string]::IsNullOrWhiteSpace($source) -or !(Test-Path -LiteralPath $source -PathType Leaf))){
   $folder='D:\Game Library\Large Roms\Arcade (TeknoParrot)\Daytona3.game'
   if(Test-Path -LiteralPath $folder -PathType Container){
    $matches=@(Get-ChildItem -LiteralPath $folder -Recurse -File -Filter 'Daytona.exe')
    if($matches.Count -eq 1){$source=$matches[0].FullName}
   }
  }
- if(!$source -or !(Test-Path -LiteralPath $source -PathType Leaf)){$unresolved+=,$game;continue}
+ if([string]::IsNullOrWhiteSpace($source) -or !(Test-Path -LiteralPath $source -PathType Leaf)){$unresolved+=,$game;continue}
  $game.sourceGamePath=$source;$ready+=,$game
  $entries+=Join-Path $Root "roms\teknoparrot-sds\$($game.id).sdsnative"
 }

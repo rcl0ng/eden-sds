@@ -21,7 +21,7 @@ try{
  Put "$es\es_systems.cfg" '<systemList><system><name>teknoparrot</name><theme>teknoparrot</theme><path>old</path><extension>.xml</extension><command>old</command></system></systemList>'
  $source="$work\Library\Sonic.game\game.exe";Put $source 'owned game';$second="$work\image.chd";Put $second 'secondary image'
  Put "$base\TeknoParrot-SDS.json" (ConvertTo-Json -InputObject @(@{id='core';gamePath=$source;title='Existing core';core='TeknoModel2'}))
- Put "$pkg\Native-LAN.json" (ConvertTo-Json -InputObject @(@{id='Sonic';title='Sonic';sourceGamePath=$source;core='TeknoParrot';operatorNote='test'},@{id='Missing';title='Missing';sourceGamePath="$work\absent.game\game.exe";core='TeknoParrot'}))
+ Put "$pkg\Native-LAN.json" (ConvertTo-Json -InputObject @(@{id='Sonic';title='Sonic';sourceGamePath=$source;core='TeknoParrot';operatorNote='test'},@{id='Missing';title='Missing';sourceGamePath="$work\absent.game\game.exe";core='TeknoParrot'},@{id='Daytona3NSE';title='Daytona';sourceGamePath='';core='TeknoParrot'}))
  Put "$pkg\Core-IDs.txt" 'core'
  foreach($n in 1,2){
   Put "$pkg\Profiles\P$n\UserProfiles\Sonic.xml" '<GameProfile><ProfileName>Sonic</ProfileName><GamePath>template</GamePath><EmulatorType>TeknoParrot</EmulatorType><JoystickButtons><JoystickButtons><XInputButton><XInputIndex>0</XInputIndex></XInputButton></JoystickButtons></JoystickButtons></GameProfile>'
@@ -33,6 +33,7 @@ try{
  $before=@{};foreach($file in Get-ChildItem $root -Recurse -File){$before[$file.FullName]=(Get-FileHash $file.FullName).Hash}
  & "$pkg\Setup.ps1" -Root $root -Fixture
  Need ((Get-Content "$base\Native-LAN.json" -Raw|ConvertFrom-Json).Count -eq 1) 'Missing path must not activate'
+ Need (@((Get-Content "$base\Native-LAN-Staged.json" -Raw|ConvertFrom-Json)|Where-Object {$_.id -eq 'Daytona3NSE'}).Count -eq 1) 'Empty Daytona path must be staged without calling Test-Path on an empty string'
  foreach($n in 1,2){
   $dir="$root\emulators\SDS-TEKNOPARROT-P$n\UserProfiles"
   Need (!(Test-Path "$dir\sharedscreen.xml")) 'Unused profile archived'
