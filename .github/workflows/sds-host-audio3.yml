@@ -25,7 +25,7 @@ jobs:
             mingw-w64-ucrt-x86_64-curl
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-opus
-            mingw-w64-ucrt-x86_64-minhook
+            mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-miniupnpc
             mingw-w64-ucrt-x86_64-nlohmann-json
             mingw-w64-ucrt-x86_64-libvpl
@@ -48,6 +48,7 @@ jobs:
           $hashes['Collect-Audio3.ps1']=(Get-FileHash sds-host-kit/Collect-Audio3.ps1).Hash
           $hashes|ConvertTo-Json|Set-Content sds-host-kit/payload/hashes.json
           (Get-FileHash sds-host-kit/payload/SunshineDualScreen.exe).Hash|Add-Content sds-host-kit/payload/previous-host-hashes.txt
+          & ./sds-host-kit/tests/Installer.Tests.ps1 -Kit ./sds-host-kit
           New-Item -ItemType Directory -Force package/payload|Out-Null
           Copy-Item sds-host-kit/*.bat,sds-host-kit/Setup.ps1,sds-host-kit/Collect-Audio3.ps1,sds-host-kit/README.txt package/
           Copy-Item sds-host-kit/payload/* package/payload/

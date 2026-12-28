@@ -35,7 +35,7 @@ g++ -static -s -o dist/SunshineDualScreen.exe cmake-build-link/*.o \
  -lavcodec -lavutil -lswscale -lcbs -lx264 -lx265 -lSvtAv1Enc -lhdr10plus -lvpl \
  -lboost_log_setup-mt -lboost_log-mt -lboost_filesystem-mt -lboost_thread-mt \
  -lboost_chrono-mt -lboost_atomic-mt -lboost_program_options-mt -lboost_process-mt \
- -lopus -lminhook -lminiupnpc $(pkg-config --static --libs libcurl openssl) \
+ -lopus -lMinHook -lminiupnpc $(pkg-config --static --libs libcurl openssl) \
  -lwldap32 -lavrt -ld3d11 -ld3dcompiler -ldwmapi -ldxgi -liphlpapi -lksuser \
  -lntdll -lsetupapi -lshlwapi -lsynchronization -luserenv -lws2_32 -lwsock32 \
  -lwtsapi32 -lversion -lole32 -loleaut32 -lwinmm -luuid -lmfplat -lmfuuid \
