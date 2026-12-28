@@ -1,0 +1,45 @@
+name: SDS Stability3 final integration
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-stability3-final/**', '.github/workflows/sds-stability3-final.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch matching helper and host builds
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run watch 52379481064 -R rcl0ng/eden-sds --exit-status --interval 10
+          if($LASTEXITCODE){throw 'Stability3 source build failed'}
+          gh run download 52379481064 -R rcl0ng/eden-sds -n SDS-Stability3-helpers -D final-tools
+          if($LASTEXITCODE){throw 'Helper artifact download failed'}
+          gh run download 52363989154 -R rcl0ng/eden-sds -n SDS-Session-Routing-Windows-x64 -D old-host
+          if($LASTEXITCODE){throw 'Test2 host download failed'}
+          gh run download 52379481064 -R rcl0ng/eden-sds -n SDS-Stability3-host-Windows-x64 -D new-host
+          if($LASTEXITCODE){throw 'Stability3 host download failed'}
+      - name: Parse final Windows scripts
+        shell: powershell
+        run: |
+          Get-ChildItem sds-stability3-final -Recurse -Filter *.ps1 | ForEach-Object {
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+      - name: Verify final install, widescreen scope, copy and rollback
+        shell: powershell
+        run: |
+          Remove-Item -LiteralPath 'final-tools/Installer fixture with spaces' -Recurse -Force -ErrorAction SilentlyContinue
+          & ./sds-stability3-final/Run-InstallerTests.ps1 -Tools ./final-tools -OldHost (Resolve-Path './old-host/SunshineDualScreen.exe').Path -NewHost (Resolve-Path './new-host/SunshineDualScreen.exe').Path
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SDS-Stability3-final-validation
+          path: final-tools/Installer fixture with spaces/SDS-backups/**/rollback.json
