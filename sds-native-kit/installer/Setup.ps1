@@ -2,7 +2,7 @@ param([switch]$Undo,[string]$Root='D:\RetroBatLink',[switch]$Fixture)
 $ErrorActionPreference='Stop'
 $Root=[IO.Path]::GetFullPath($Root).TrimEnd('\');$base=Join-Path $Root 'SunshineDualScreen';$es=Join-Path $Root 'emulationstation\.emulationstation';$backups=Join-Path $Root 'SDS-backups'
 if(!$Fixture){
- $busy=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase) -and $_.Name -match '^(SunshineDualScreen|emulationstation|TeknoParrotUi|SDS-NativeRunner|ElfLdr2|OpenParrotLoader|OpenParrotLoader64|TeknoModel1|TeknoModel2|TeknoVUnit|TeknoZeus|TeknoVegas)\.exe$'})
+ $busy=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase) -and ($_.Name -match '^(SunshineDualScreen|emulationstation|TeknoParrotUi|SDS-NativeRunner|ElfLdr2|OpenParrotLoader|OpenParrotLoader64|TeknoModel1|TeknoModel2|TeknoVUnit|TeknoZeus|TeknoVegas)\.exe$' -or $_.ExecutablePath -like ($Root+'\emulators\SDS-TEKNOPARROT-P?\*'))})
  if($busy.Count){throw 'Exit SDS from its tray, RetroBat Link and both TeknoParrot players before installing or undoing. No processes will be terminated.'}
  if(Test-Path "$base\config\game.lock"){
   try{$check=[IO.File]::Open("$base\config\game.lock",'Open','ReadWrite','None');$check.Dispose()}catch{throw 'An SDS game launcher is still active. Exit the game first.'}
@@ -57,6 +57,7 @@ foreach($game in $native){
 if(!$ready.Count){throw 'None of the 18 native game executables can be found. No files changed. Check the original game-library paths.'}
 foreach($seat in 1,2){
  $profiles=Join-Path $Root "emulators\SDS-TEKNOPARROT-P$seat\UserProfiles"
+ if((Test-Path -LiteralPath $profiles) -and ((Get-Item -LiteralPath $profiles -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Player profile folder is a junction/symlink. Keep a separate real UserProfiles folder before updating: $profiles"}
  $allExisting=@(Get-ChildItem -LiteralPath $profiles -Recurse -File -ErrorAction SilentlyContinue)
  foreach($file in $allExisting){$targets+=$file.FullName}
  foreach($game in $ready){
@@ -154,3 +155,4 @@ try{
  Write-Host 'Both native profiles use logical XInput 0 inside their isolated process. P1 maps physical slot 0; P2 maps physical slot 1.'
  Write-Host 'Start SDS normally, connect both handhelds with mouse mode off, then test Sonic & SEGA All-Stars Racing first.'
 }catch{try{Restore-Snapshot $snapshot;Write-Warning 'Installation failed; pre-install files restored.'}catch{Write-Warning "Rollback needs attention: $_"};throw}
+
