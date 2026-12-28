@@ -45,7 +45,7 @@ try{
  if($id -notmatch '^[A-Za-z0-9_-]+$'){throw 'Invalid arcade entry ID'}
  $manifest=Get-Content "$base\Native-LAN.json" -Raw|ConvertFrom-Json
  $g=@($manifest|Where-Object {$_.id -ceq $id});if($g.Count -ne 1){throw "Native profile not registered: $id"};$g=$g[0]
- Write-NativeLog "Starting $id: P1 physical pad 0, P2 physical pad 1; each game sees logical pad 0."
+ Write-NativeLog "Starting ${id}: P1 physical pad 0, P2 physical pad 1; each game sees logical pad 0."
  Initialize-Windows;$seats=@(Get-Seats);$null=Get-SilentDevice
  if($seats.Count -lt 2){throw 'Two SDS displays must be ready'}
  $ready=$false
@@ -121,3 +121,4 @@ finally{
  Write-NativeLog "Launcher finished exit=$code; Resume retained."
 }
 exit $code
+

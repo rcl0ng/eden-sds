@@ -1,0 +1,30 @@
+name: SDS Native LAN transactional installer
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-native-kit/installer/**', 'sds-native-kit/tests/Installer.Tests.ps1', '.github/workflows/sds-native-installer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  powershell51:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse scripts and verify installer and rollback
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-native-kit -Recurse -Filter *.ps1|ForEach-Object{
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+          & ./sds-native-kit/tests/Installer.Tests.ps1 -Kit ./sds-native-kit
+  powershell7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify installer and rollback
+        shell: pwsh
+        run: '& ./sds-native-kit/tests/Installer.Tests.ps1 -Kit ./sds-native-kit'
