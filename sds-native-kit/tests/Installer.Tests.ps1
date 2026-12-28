@@ -59,6 +59,11 @@ try{
  [xml]$sys=Get-Content "$es\es_systems_teknoparrot.cfg" -Raw
  Need ($sys.systemList.system.extension -eq '.sdsarcade .sdsnative') 'Both launcher extensions'
  $collection=Get-Content "$es\collections\custom-teknoparrot.cfg";Need ($collection.Count -eq 2) 'Core and native entries in collection'
+
+ [xml]$games=Get-Content "$root\roms\teknoparrot-sds\gamelist.xml" -Raw
+ Need (@($games.SelectNodes('/gameList/game[path="./Sonic.sdsnative"]')).Count -eq 1) 'Native metadata path includes the wrapper filename'
+ Need (@($games.SelectNodes('/gameList/game[path="./core.sdsarcade"]')).Count -eq 1) 'Core metadata path includes the wrapper filename'
+
  & "$pkg\Setup.ps1" -Root $root -Fixture -Undo
  foreach($path in $before.Keys){Need ((Get-FileHash -LiteralPath $path).Hash -eq $before[$path]) "Exact rollback $path"}
  Need (!(Test-Path "$base\Native-LAN.json")) 'New manifest removed on rollback'

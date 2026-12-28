@@ -1,0 +1,23 @@
+name: SDS arcade metadata repair
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-native-kit/installer/Repair-Arcade-Metadata.ps1', 'sds-native-kit/tests/Metadata.Tests.ps1', '.github/workflows/sds-native-metadata.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  powershell51:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test metadata merge and exact rollback
+        shell: powershell
+        run: '& ./sds-native-kit/tests/Metadata.Tests.ps1 -Kit ./sds-native-kit'
+  powershell7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test metadata merge and exact rollback
+        shell: pwsh
+        run: '& ./sds-native-kit/tests/Metadata.Tests.ps1 -Kit ./sds-native-kit'

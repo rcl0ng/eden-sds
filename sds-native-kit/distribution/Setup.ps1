@@ -137,7 +137,7 @@ try{
   $id=[IO.Path]::GetFileNameWithoutExtension($entry)
   $nativeGame=@($ready|Where-Object {$_.id -eq $id});$coreGame=@($core|Where-Object {$_.id -eq $id})
   $title=$id;if($nativeGame.Count){$title=$nativeGame[0].title}elseif($coreGame.Count -and $coreGame[0].title){$title=$coreGame[0].title}
-  foreach($pair in @(@('path','./'+[IO.Path]::GetFileName($entry)),@('name',$title))){$e=$list.CreateElement($pair[0]);$e.InnerText=[string]$pair[1];[void]$gameNode.AppendChild($e)}
+  foreach($pair in @(@('path',('./'+[IO.Path]::GetFileName($entry))),@('name',$title))){$e=$list.CreateElement($pair[0]);$e.InnerText=[string]$pair[1];[void]$gameNode.AppendChild($e)}
  }
  $list.Save((Join-Path $Root 'roms\teknoparrot-sds\gamelist.xml'))
  $systems.Save("$es\es_systems.cfg");$override.Save($overridePath)
