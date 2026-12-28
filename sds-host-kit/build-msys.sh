@@ -54,7 +54,8 @@ g++ -static -s -o dist/SunshineDualScreen.exe cmake-build-link/*.o \
  -lruntimeobject -lmmdevapi -lwlanapi -lssp -lwinpthread -lkernel32 -luser32 \
  -lshell32 -ladvapi32 -lole32 -Wl,--end-group
 # Route contract: all original consoles, new Gear seats, and nested TP cores.
-g++ -std=c++20 -I multi/src ../../tests/routes.cpp -o routes.exe
+cp multi/src/sds_routes.h ../../tests/sds_routes.h
+g++ -std=c++20 -DWIN32_LEAN_AND_MEAN -DNOMINMAX ../../tests/routes.cpp -o routes.exe
 ./routes.exe
 cp dist/SunshineDualScreen.exe ../../payload/
 objdump -p dist/SunshineDualScreen.exe > ../../payload/pe-imports.txt
