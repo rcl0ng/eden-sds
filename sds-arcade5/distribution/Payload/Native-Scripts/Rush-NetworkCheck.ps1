@@ -2,7 +2,7 @@ function Get-RushAdapterCandidate {
  try{
   $choices=@(foreach($ip in Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop){
    if($ip.AddressState -ne 'Preferred' -or $ip.IPAddress -match '^(127\.|169\.254\.)'){continue}
-   $adapter=Get-NetAdapter -InterfaceIndex $ip.InterfaceIndex -ErrorAction SilentlyContinue
+   $adapter=Get-NetAdapter -ErrorAction SilentlyContinue|Where-Object {$_.ifIndex -eq $ip.InterfaceIndex}|Select-Object -First 1
    if(!$adapter -or $adapter.Status -ne 'Up' -or $adapter.InterfaceDescription -match '(?i)hyper-v|virtual|vpn|tunnel|loopback|tap|wintun'){continue}
    $metric=Get-NetIPInterface -AddressFamily IPv4 -InterfaceIndex $ip.InterfaceIndex -ErrorAction SilentlyContinue|Select-Object -First 1
    [pscustomobject]@{IP=$ip.IPAddress;Alias=$ip.InterfaceAlias;Index=$ip.InterfaceIndex;Metric=if($metric){[int]$metric.InterfaceMetric}else{9999}}
