@@ -40,7 +40,10 @@ inline bool playerProcess(int p,DWORD pid){
 inline DWORD audioTarget(int p){
   DWORD native=0,audio=0;std::ifstream("config/p"+std::to_string(p)+".native.active")>>native;
   std::ifstream("config/p"+std::to_string(p)+".audio.pid")>>audio;
-  if(native && native==audio)return audio;
+  if(native && native==audio){
+    HANDLE process=OpenProcess(SYNCHRONIZE,FALSE,native);
+    if(process){bool alive=WaitForSingleObject(process,0)==WAIT_TIMEOUT;CloseHandle(process);if(alive)return audio;}
+  }
   DWORD pid=0;std::ifstream("config/p"+std::to_string(p)+".pid")>>pid;return pid;
 }
 inline bool audioProcess(int p,DWORD pid){return pid && audioTarget(p)==pid;}
@@ -54,3 +57,4 @@ inline int absoluteRole(const wchar_t *path) {
   return _wcsnicmp(path,base.c_str(),base.size())?-1:installedRole(path+base.size());
 }
 }
+
