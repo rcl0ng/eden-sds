@@ -7,16 +7,26 @@ on:
 permissions:
   contents: read
 jobs:
-  installer:
+  windows-powershell51:
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [powershell, pwsh]
     steps:
       - uses: actions/checkout@v4
       - name: Check scripts and run transactional installer fixture
-        shell: ${{ matrix.engine }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-audio3a-kit -Recurse -Filter *.ps1 | ForEach-Object {
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+          & ./sds-audio3a-kit/tests/Installer.Tests.ps1 -Kit ./sds-audio3a-kit
+  powershell7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scripts and run transactional installer fixture
+        shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           Get-ChildItem sds-audio3a-kit -Recurse -Filter *.ps1 | ForEach-Object {
