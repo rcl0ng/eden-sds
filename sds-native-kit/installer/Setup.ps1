@@ -132,12 +132,25 @@ try{
   [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($entry));[IO.File]::WriteAllText($entry,[IO.Path]::GetFileNameWithoutExtension($entry),[Text.UTF8Encoding]::new($false))
  }
  $list=New-Object Xml.XmlDocument;[void]$list.AppendChild($list.CreateElement('gameList'))
+ $oldGames=@{};$oldPath=Join-Path $Root 'roms\teknoparrot-sds\gamelist.xml'
+ if(Test-Path -LiteralPath $oldPath -PathType Leaf){
+  [xml]$prior=Get-Content -LiteralPath $oldPath -Raw -Encoding UTF8
+  foreach($previous in $prior.SelectNodes('/gameList/game')){
+   $p=$previous.SelectSingleNode('path');if(!$p -or !$p.InnerText){continue}
+   $leaf=[IO.Path]::GetFileName($p.InnerText.Replace('/','\')).ToLowerInvariant()
+   if($leaf -match '\.sds(native|arcade)$' -and !$oldGames.ContainsKey($leaf)){$oldGames[$leaf]=$previous}
+  }
+ }
  foreach($entry in $entries){
-  $gameNode=$list.CreateElement('game');[void]$list.DocumentElement.AppendChild($gameNode)
+  $filename=[IO.Path]::GetFileName($entry);$key=$filename.ToLowerInvariant()
+  if($oldGames.ContainsKey($key)){$gameNode=$list.ImportNode($oldGames[$key],$true)}else{$gameNode=$list.CreateElement('game')}
+  [void]$list.DocumentElement.AppendChild($gameNode)
   $id=[IO.Path]::GetFileNameWithoutExtension($entry)
   $nativeGame=@($ready|Where-Object {$_.id -eq $id});$coreGame=@($core|Where-Object {$_.id -eq $id})
   $title=$id;if($nativeGame.Count){$title=$nativeGame[0].title}elseif($coreGame.Count -and $coreGame[0].title){$title=$coreGame[0].title}
-  foreach($pair in @(@('path',('./'+[IO.Path]::GetFileName($entry))),@('name',$title))){$e=$list.CreateElement($pair[0]);$e.InnerText=[string]$pair[1];[void]$gameNode.AppendChild($e)}
+  foreach($oldNode in @($gameNode.SelectNodes('path'))){[void]$gameNode.RemoveChild($oldNode)}
+  $e=$list.CreateElement('path');$e.InnerText='./'+$filename;[void]$gameNode.PrependChild($e)
+  if(!$gameNode.SelectSingleNode('name')){$e=$list.CreateElement('name');$e.InnerText=[string]$title;[void]$gameNode.AppendChild($e)}
  }
  $list.Save((Join-Path $Root 'roms\teknoparrot-sds\gamelist.xml'))
  $systems.Save("$es\es_systems.cfg");$override.Save($overridePath)

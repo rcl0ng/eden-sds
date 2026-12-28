@@ -45,6 +45,7 @@ try{
  Put "$pkg\payload\accepted-hosts.txt" (Get-FileHash "$base\SunshineDualScreen.exe").Hash
  $h=@{};foreach($f in Get-ChildItem "$pkg\payload" -Recurse -File){$h[$f.FullName.Substring($pkg.Length+1)]=(Get-FileHash $f.FullName).Hash}
  Put "$pkg\payload\hashes.json" ($h|ConvertTo-Json)
+ Put "$root\roms\teknoparrot-sds\gamelist.xml" '<gameList><game><path>./core.sdsarcade</path><name>My existing title</name><image>D:/ExistingArtwork/core.png</image><playcount>9</playcount></game></gameList>'
  $before=@{};foreach($file in Get-ChildItem $root -Recurse -File){$before[$file.FullName]=(Get-FileHash $file.FullName).Hash}
  & "$pkg\Setup.ps1" -Root $root -Fixture
  Need ((Get-Content "$base\Native-LAN.json" -Raw|ConvertFrom-Json).Count -eq 1) 'Missing path must not activate'
@@ -64,6 +65,8 @@ try{
  Need (@($games.SelectNodes('/gameList/game[path="./Sonic.sdsnative"]')).Count -eq 1) 'Native metadata path includes the wrapper filename'
  Need (@($games.SelectNodes('/gameList/game[path="./core.sdsarcade"]')).Count -eq 1) 'Core metadata path includes the wrapper filename'
 
+ $kept=$games.SelectSingleNode('/gameList/game[path="./core.sdsarcade"]')
+ Need ($kept.SelectSingleNode('name').InnerText -eq 'My existing title' -and $kept.image -eq 'D:/ExistingArtwork/core.png' -and $kept.playcount -eq '9') 'Future installer preserves existing artwork, title and play history'
  & "$pkg\Setup.ps1" -Root $root -Fixture -Undo
  foreach($path in $before.Keys){Need ((Get-FileHash -LiteralPath $path).Hash -eq $before[$path]) "Exact rollback $path"}
  Need (!(Test-Path "$base\Native-LAN.json")) 'New manifest removed on rollback'
