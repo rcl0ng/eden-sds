@@ -1,0 +1,46 @@
+name: SDS Arcade XML and Flycast update
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-arcade-update/**', '.github/workflows/sds-arcade-update.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  helpers:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build x64 and x86 helpers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($arch in 'x64','Win32'){
+            cmake -S sds-arcade-update -B "build-$arch" -A $arch
+            if($LASTEXITCODE){throw "Configure failed: $arch"}
+            cmake --build "build-$arch" --config Release --parallel 3
+            if($LASTEXITCODE){throw "Build failed: $arch"}
+          }
+          New-Item -ItemType Directory -Force native-payload|Out-Null
+          Copy-Item build-x64/Release/*.exe,build-x64/Release/*.dll,build-Win32/Release/*.exe,build-Win32/Release/*.dll native-payload/
+      - name: Verify private pads, pipes, UDP and child injection
+        shell: powershell
+        run: '& ./sds-arcade-update/tests/Run-NativeTests.ps1 -Tools ./native-payload'
+      - name: Verify UI isolation and input-only mode
+        shell: powershell
+        run: '& ./sds-arcade-update/tests/Run-ArcadeTests.ps1 -Tools ./native-payload'
+      - name: Parse Windows PowerShell 5.1 scripts
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-arcade-update -Recurse -Filter *.ps1|ForEach-Object{
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SDS-Arcade-XML-Update
+          path: native-payload/
