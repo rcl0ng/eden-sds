@@ -59,12 +59,12 @@ foreach($seat in 1,2){
  $relative="emulators\SDS-PS1-P$seat\settings.ini";$path=Join-Path $Root $relative
  if(Test-Path -LiteralPath $path -PathType Leaf){
   $text=[IO.File]::ReadAllText($path);$text=Set-IniValues $text 'GPU' @{WidescreenHack='true'};$text=Set-IniValues $text 'Display' @{AspectRatio='16:9'}
-  Add-Change $changes $relative (Text-Bytes $text);[void]$wideReport.Add("PS1 P$seat: geometry widescreen enabled; existing game overrides and SIO link settings retained.")
+  Add-Change $changes $relative (Text-Bytes $text);[void]$wideReport.Add("PS1 P${seat}: geometry widescreen enabled; existing game overrides and SIO link settings retained.")
  }
  $relative="emulators\SDS-PS2-P$seat\inis\PCSX2.ini";$path=Join-Path $Root $relative
  if(Test-Path -LiteralPath $path -PathType Leaf){
   $text=[IO.File]::ReadAllText($path);$text=Set-IniValues $text 'EmuCore' @{EnableWideScreenPatches='true'}
-  Add-Change $changes $relative (Text-Bytes $text);[void]$wideReport.Add("PS2 P$seat: built-in matching widescreen patches enabled; aspect/network/input settings retained. Games without a matching patch are not guaranteed widescreen.")
+  Add-Change $changes $relative (Text-Bytes $text);[void]$wideReport.Add("PS2 P${seat}: built-in matching widescreen patches enabled; aspect/network/input settings retained. Games without a matching patch are not guaranteed widescreen.")
  }
 }
 $originalGC="$base\Launch-gamecube.ps1";$savedGC="$base\Launch-gamecube.Before-Stability3.ps1"

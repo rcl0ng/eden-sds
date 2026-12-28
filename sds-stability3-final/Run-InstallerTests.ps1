@@ -94,6 +94,8 @@ Write-Host 'PASS: independent copy verified and completed copy reused.'
 
 # Runtime changes to mutable configs are kept before rollback and originals restored.
 Add-Content "$root\emulators\SDS-DC-P2\emu.cfg" '; runtime change'
+Add-Content "$root\emulators\SDS-PS1-P1\settings.ini" '; runtime window change'
+Add-Content "$root\emulators\SDS-X360-P2\xenia-canary-netplay.config.toml" '# runtime configuration change'
 & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$dist\Rollback.ps1"
 if($LASTEXITCODE){throw 'Rollback fixture failed'}
 foreach($path in $before.Keys){if(!(Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $before[$path]){throw "Rollback byte mismatch: $path"}}

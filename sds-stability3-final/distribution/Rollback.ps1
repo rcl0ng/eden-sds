@@ -6,7 +6,7 @@ if($receipt.version -ne 'Stability3' -or $receipt.state -ne 'installed'){throw '
 $Root=[string]$receipt.root;Assert-Closed $Root
 foreach($row in $receipt.files){
  $target=Join-Path $Root $row.relative
- if(!(Test-Path -LiteralPath $target -PathType Leaf) -or ((Get-Hash $target) -ne $row.after -and $row.relative -notmatch '(?i)\.(xml|cfg)$')){throw "File changed since this update: $target. No files restored; inspect before rolling back a later change."}
+ if(!(Test-Path -LiteralPath $target -PathType Leaf) -or ((Get-Hash $target) -ne $row.after -and $row.relative -notmatch '(?i)\.(xml|cfg|ini|toml)$')){throw "File changed since this update: $target. No files restored; inspect before rolling back a later change."}
  if($row.existed -and (Get-Hash (Join-Path $Backup ('original\'+$row.relative))) -ne $row.before){throw 'Rollback backup failed integrity check'}
 }
 $pending="$Root\SunshineDualScreen\config\gc-widescreen.pending.json"
