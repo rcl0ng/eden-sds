@@ -1,0 +1,159 @@
+param([Parameter(Mandatory=$true)][string]$Rom,[ValidateSet('arcade','flycast')][string]$Kind='arcade')
+$ErrorActionPreference='Stop'
+$base=Split-Path -Parent $PSScriptRoot;$root=Split-Path -Parent $base;$config=Join-Path $base 'config'
+. "$PSScriptRoot\Native-Common.ps1"
+. "$base\Common.ps1"
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class SDSNativeWindows {
+ [StructLayout(LayoutKind.Sequential)] struct State {public uint packet;public ushort buttons;public byte lt,rt;public short lx,ly,rx,ry;}
+ [DllImport("xinput1_4.dll")] static extern uint XInputGetState(uint i,out State s);
+ public static int Buttons(int n){State s;return XInputGetState((uint)n,out s)==0?s.buttons:-1;}
+ public class Window {public int Pid;public long Area;}
+ delegate bool Callback(IntPtr w,IntPtr x);
+ [DllImport("user32.dll")] static extern bool EnumWindows(Callback cb,IntPtr l);
+ [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+ public static bool Focus(int pid){IntPtr target=IntPtr.Zero;long best=0;EnumWindows((w,x)=>{uint p;Rect r;GetWindowThreadProcessId(w,out p);if(p==pid&&IsWindowVisible(w)&&GetWindow(w,4)==IntPtr.Zero&&GetClientRect(w,out r)){long a=(long)r.r*r.b;if(a>best){best=a;target=w;}}return true;},IntPtr.Zero);return target!=IntPtr.Zero&&SetForegroundWindow(target);}
+
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr w,uint type);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);
+ [StructLayout(LayoutKind.Sequential)] struct Rect{public int l,t,r,b;}
+ [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w,out Rect r);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,System.Text.StringBuilder b,int n);
+ public static Window[] Windows(){var list=new List<Window>();EnumWindows((w,x)=>{uint p;Rect r;var cls=new System.Text.StringBuilder(128);GetClassName(w,cls,128);if(IsWindowVisible(w)&&GetWindow(w,4)==IntPtr.Zero&&cls.ToString()!="#32770"&&cls.ToString()!="ConsoleWindowClass"&&GetClientRect(w,out r)&&r.r>100&&r.b>80){GetWindowThreadProcessId(w,out p);list.Add(new Window{Pid=(int)p,Area=(long)r.r*r.b});}return true;},IntPtr.Zero);return list.ToArray();}
+}
+'@
+$lock=$null;$runners=@();$owned=@{};$published=@{};$code=0
+function Write-OwnerFile([string]$Name,[int]$Number){
+ $file=Join-Path $config $Name
+ [IO.File]::WriteAllText($file,[string]$Number,[Text.Encoding]::ASCII);$script:published[$file]=[string]$Number
+}
+function Get-SeatGamePid($All,$Windows,[int]$Top,[string]$Folder){
+ $ids=New-Object 'Collections.Generic.HashSet[int]';[void]$ids.Add($Top)
+ do{$added=$false;foreach($p in $All){if($ids.Contains([int]$p.ParentProcessId) -and !$ids.Contains([int]$p.ProcessId)){[void]$ids.Add([int]$p.ProcessId);$added=$true}}}while($added)
+ $good=New-Object 'Collections.Generic.HashSet[int]'
+ foreach($p in $All){
+  if(!$ids.Contains([int]$p.ProcessId) -or !$p.ExecutablePath -or $p.Name -match '^(TeknoParrotUi|SDS-Injector\d+|SDS-NativeRunner)\.exe$'){continue}
+  if($p.ExecutablePath.StartsWith($Folder.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){[void]$good.Add([int]$p.ProcessId)}
+ }
+ $w=$Windows|Where-Object {$good.Contains($_.Pid)}|Sort-Object Area -Descending|Select-Object -First 1
+ if($w){return [int]$w.Pid};return 0
+}
+try{
+ $lock=[IO.File]::Open("$config\game.lock",'OpenOrCreate','ReadWrite','None')
+ if($Kind -eq 'flycast'){
+  $id='flycast';$mode='input';[string]$sourceGame=(Get-Item -LiteralPath $Rom -ErrorAction Stop).FullName
+  if([IO.Path]::GetExtension($sourceGame) -notin '.chd','.gdi','.cdi','.cue','.iso'){throw 'Use an actual Dreamcast game image'}
+ }else{
+  $id=[IO.File]::ReadAllText($Rom).Trim()
+  if($id -notmatch '^[A-Za-z0-9_-]+$'){throw 'Invalid arcade entry ID'}
+  $mode=if([IO.Path]::GetExtension($Rom) -ieq '.sdsarcade'){'core'}elseif([IO.Path]::GetExtension($Rom) -ieq '.sdsnative'){'native'}else{throw 'Unsupported arcade launcher entry extension'}
+  $manifestPath=if($mode -eq 'core'){"$base\TeknoParrot-SDS.json"}else{"$base\Native-LAN.json"}
+  $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8|ConvertFrom-Json
+  $g=Get-ArcadeEntryRecord $manifest $id
+  $raw=if($mode -eq 'core'){$g.gamePath}else{$g.sourceGamePath}
+  if($raw -isnot [string] -or [string]::IsNullOrWhiteSpace($raw)){throw 'Manifest game path must be one nonempty string'}
+  [string]$sourceGame=[IO.Path]::GetFullPath($raw)
+ }
+ if(!(Test-Path -LiteralPath $sourceGame -PathType Leaf)){throw "Missing source game file: $sourceGame"}
+ Write-NativeLog "Starting ${id}: P1 physical pad 0, P2 physical pad 1; mode=$mode (native private pad 0; core retains configured indices)."
+ Initialize-Windows;$seats=@(Get-Seats);$null=Get-SilentDevice
+ if($seats.Count -lt 2){throw 'Two SDS displays must be ready'}
+ $ready=$false
+ for($i=0;$i -lt 60;$i++){
+  if((Test-Path "$config\audio.ready") -and (Test-Path "$config\p1.online") -and (Test-Path "$config\p2.online") -and [SDSNativeWindows]::Buttons(0) -ge 0 -and [SDSNativeWindows]::Buttons(1) -ge 0){$ready=$true;break}
+  Start-Sleep -Milliseconds 200
+ }
+ if(!$ready){throw 'Both handheld streams/controllers and silent playback must be ready. Press a gamepad button on each handheld, with mouse mode off.'}
+ $source=if($mode -eq 'native'){Get-NativeGameRoot $sourceGame}else{''}
+ $plans=@()
+ foreach($n in 1,2){
+  $folder=if($Kind -eq 'flycast'){"$root\emulators\SDS-DC-P$n"}else{"$root\emulators\SDS-TEKNOPARROT-P$n"}
+  $image=if($Kind -eq 'flycast'){'flycast.exe'}else{'TeknoParrotUi.exe'}
+  $ui=Join-Path $folder $image
+  if(!(Test-Path -LiteralPath $ui)){throw "Missing $ui"}
+  if(Get-CimInstance Win32_Process -Filter "Name='$image'"|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($folder+'\',[StringComparison]::OrdinalIgnoreCase)}){throw "Close previous player $n TeknoParrot instance before launching another pair."}
+  [string]$executablePath=$sourceGame
+  if($mode -eq 'native'){
+   [string]$dest=Join-Path $folder "Games\$id"
+   Assert-NativeOwnedPath $dest $folder
+   Copy-NativeGame $source $dest
+   [string]$relative=$sourceGame.Substring($source.Length).TrimStart('\')
+   $executablePath=[IO.Path]::Combine($dest,$relative)
+   if(!(Test-Path -LiteralPath $executablePath -PathType Leaf)){throw "Copied executable missing: $executablePath"}
+  }
+  $profile=''
+  if($Kind -eq 'flycast'){
+   Set-FlycastSeatConfig (Join-Path $folder 'emu.cfg')
+   Write-NativeLog "P$n Flycast: private logical XInput 0 -> physical slot $($n-1); SDL XInput only; Dreamcast port A; original network retained."
+  }else{
+   $profile=Join-Path $folder "UserProfiles\$id.xml"
+   [xml]$doc=Get-Content -LiteralPath $profile -Raw -Encoding UTF8
+   Set-ArcadeProfilePath $doc $executablePath
+   Set-ArcadeFullscreen $doc
+   $expectedIndex=if($mode -eq 'core'){$n-1}else{0}
+   if($doc.SelectNodes('//XInputButton/XInputIndex')|Where-Object {[int]$_.InnerText -ne $expectedIndex}){throw "Profile input index mismatch P$n mode=$mode expected=$expectedIndex"}
+   Write-NativeLog "P$n profile=$profile executable=$executablePath value-type=$($executablePath.GetType().FullName) mode=$mode"
+   $doc.Save($profile)
+  }
+  $plans+=@{folder=$folder;ui=$ui;profile=$profile;pidfile="$config\native-p$n.root.pid"}
+ }
+ foreach($n in 1,2){
+  $plan=$plans[$n-1];Remove-Item -LiteralPath $plan.pidfile -Force -ErrorAction SilentlyContinue
+  $pi=New-Object Diagnostics.ProcessStartInfo
+  $pi.FileName="$base\Native-LAN\SDS-NativeRunner.exe";$pi.WorkingDirectory="$base\Native-LAN";$pi.UseShellExecute=$false;$pi.CreateNoWindow=$true;$pi.RedirectStandardInput=$true
+  $arguments=if($Kind -eq 'flycast'){'"'+$sourceGame+'"'}else{'--profile='+$id+'.xml --startMinimized'}
+  $pi.Arguments='"'+$plan.ui+'" "'+$plan.folder+'" "'+$plan.pidfile+'" "'+$arguments.Replace('"','\"')+'"'
+  $pi.EnvironmentVariables['SDS_NATIVE_SEAT']=[string]$n
+  $pi.EnvironmentVariables['SDS_NATIVE_MODE']=$mode
+  $pi.EnvironmentVariables['SDS_NATIVE_SEAT_ROOT']=$plan.folder
+  $pi.EnvironmentVariables['SDS_NATIVE_LOG']="$config\launcher.log"
+  $pi.EnvironmentVariables['SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS']='1'
+  if($Kind -eq 'flycast'){
+   foreach($name in 'SDL_DIRECTINPUT_ENABLED','SDL_JOYSTICK_RAWINPUT','SDL_JOYSTICK_WGI','SDL_JOYSTICK_HIDAPI'){$pi.EnvironmentVariables[$name]='0'}
+   $pi.EnvironmentVariables['SDL_XINPUT_ENABLED']='1'
+  }
+  $pi.EnvironmentVariables.Remove('SDS_NATIVE_TEST');$pi.EnvironmentVariables.Remove('SDS_XINPUT_TEST');$pi.EnvironmentVariables.Remove('SDS_PROBE_CHILD')
+  $runner=[Diagnostics.Process]::Start($pi);$runners+=,$runner
+  $timer=[Diagnostics.Stopwatch]::StartNew()
+  while(!(Test-Path -LiteralPath $plan.pidfile) -and !$runner.HasExited -and $timer.ElapsedMilliseconds -lt 30000){Start-Sleep -Milliseconds 100}
+  if($runner.HasExited -or !(Test-Path -LiteralPath $plan.pidfile)){throw "P$n native runner did not initialize; see NativeLAN lines above in Live Logs."}
+  $top=[int][IO.File]::ReadAllText($plan.pidfile)
+  $owned[$n]=$top
+  if($Kind -ne 'flycast'){Write-OwnerFile "p$n.native.active" $top};Write-OwnerFile "p$n.audio.pid" $top
+  if($Kind -eq 'flycast'){Write-OwnerFile "p$n.pid" $top}
+  Write-NativeLog "P$n UI root PID=$top; audio process-tree capture selected; display=$($seats[$n-1]); waiting for game window."
+ }
+ $held=[Diagnostics.Stopwatch]::new();$next=[datetime]::MinValue;$start=Get-Date;$gameIds=@{};$released=$false;$focusDone=$false;$focusAfter=[datetime]::MaxValue
+ while(!$runners[0].HasExited -and !$runners[1].HasExited){
+  $buttons=[SDSNativeWindows]::Buttons(0)
+  if($buttons -ge 0 -and ($buttons -band 48) -eq 48){if($released){$held.Start();if($held.ElapsedMilliseconds -ge 100){Write-NativeLog 'P1 Select+Start (100 ms): closing owned game trees; RetroBat and SDS retained.';break}}}else{$released=$true;$held.Reset()}
+  if((Get-Date) -ge $next){
+   $next=(Get-Date).AddSeconds(1)
+   if(!(Get-Process SunshineDualScreen -ErrorAction SilentlyContinue)){Write-NativeLog 'Host exited; closing native game trees.';break}
+   $all=@(Get-CimInstance Win32_Process);$windows=[SDSNativeWindows]::Windows()
+   foreach($n in 1,2){
+    $found=Get-SeatGamePid $all $windows $owned[$n] $plans[$n-1].folder
+    if($found -and $gameIds[$n] -ne $found){$gameIds[$n]=$found;Write-OwnerFile "p$n.pid" $found;Write-NativeLog "P$n visible game PID=$found registered for native display placement; audio root=$($owned[$n]).";if($n -eq 1){$focusAfter=(Get-Date).AddMilliseconds(600)}}
+    if($n -eq 1 -and $found -and !$focusDone -and (Get-Date) -ge $focusAfter){$focusDone=$true;$focused=[SDSNativeWindows]::Focus($found);Write-NativeLog "P1 foreground handoff PID=$found result=$focused"}
+   }
+   if(((Get-Date)-$start).TotalSeconds -gt 180 -and $gameIds.Count -lt 2){throw 'A native game window did not appear on both players within 180 seconds; see shim/child/dialog lines in Live Logs.'}
+  }
+  Start-Sleep -Milliseconds 25
+ }
+ foreach($n in 1,2){if($runners[$n-1].HasExited){Write-NativeLog "P$n runner ended code=$($runners[$n-1].ExitCode)"}}
+}catch{Write-NativeLog "ERROR line=$($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)";$code=1}
+finally{
+ foreach($p in $runners){try{if(!$p.HasExited){$p.StandardInput.WriteLine('quit');$p.StandardInput.Flush()}}catch{}}
+ foreach($p in $runners){try{if(!$p.WaitForExit(10000)){Write-NativeLog "Runner $($p.Id) timed out; stopping owned runner/job only.";$p.Kill();[void]$p.WaitForExit(3000)}}catch{Write-NativeLog "Runner cleanup: $($_.Exception.Message)"}}
+ foreach($f in $published.Keys){if((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f).Trim() -eq $published[$f]){Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue}}
+ foreach($n in $owned.Keys){$f="$config\native-p$n.root.pid";if((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f).Trim() -eq [string]$owned[$n]){Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue}}
+ if($lock){$lock.Dispose()}
+ Write-NativeLog "Launcher finished exit=$code; Resume retained."
+}
+exit $code
+
+

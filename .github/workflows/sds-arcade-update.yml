@@ -29,7 +29,7 @@ jobs:
         run: |
           foreach($bits in 32,64){
             $platform=if($bits -eq 32){'x86'}else{'x64'}
-            & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:$platform /out:"native-payload/ManagedUi$bits.exe" sds-arcade-update/tests/ManagedUi.cs
+            & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:$platform /out:"native-payload/ManagedUi$bits.exe" (Join-Path $PWD "sds-arcade-update\tests\ManagedUi.cs")
             if($LASTEXITCODE){throw 'Managed fixture compilation failed'}
           }
       - name: Verify private pads, pipes, UDP and child injection
@@ -50,6 +50,9 @@ jobs:
             [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
             if($e.Count){throw ($e|Out-String)}
           }
+      - name: Verify installer and rollback on a fixture
+        shell: powershell
+        run: '& ./sds-arcade-update/tests/Run-InstallerTests.ps1 -Tools ./native-payload'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
