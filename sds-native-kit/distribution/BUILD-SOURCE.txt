@@ -1,0 +1,12 @@
+Host: Sunshine-multi based SDS with per-player Windows process-loopback audio.
+Original complete source: SDS-Audio3-Source.zip (GPL-3.0, see LICENSE).
+Changed source and reproducible builds: rcl0ng/eden-sds, branch sds-native-lan.
+Host patches: sds-native-kit/host-patches/sds_routes.h and sds_audio.cpp.
+Build script: sds-native-kit/build-host.sh; original chunks are in sds-host-kit/source.
+Compiled host source commit: 294532c5b19ff6401987170a7abab644b94ffd22.
+Host successful Windows build: GitHub Actions run 52339132400.
+Native helper source and tests are included in Native-LAN-Source.zip.
+MinHook source is pinned to c3fcafdc10146beb5919319d0683e44e3c30d537.
+The installer makes no network downloads; the build workflow fetches dependencies.
+
+Final installer source commit: 3ff2ae6b2478e4ad0e9a24ee8ecf7d90d2d1ff4e.

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "Batman",
+    "title": "Batman",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\Batman.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "Batman.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "Cars",
+    "title": "Cars",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\Cars.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "Cars.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "ChaseHQ2",
+    "title": "Chase H.Q. 2",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\ChaseHQ2.game\\game.exe",
+    "core": "TeknoParrot",
+    "executable": "",
+    "profile": "ChaseHQ2.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "Daytona3NSE",
+    "title": "Daytona3NSE",
+    "sourceGamePath": "",
+    "core": "TeknoParrot",
+    "executable": "Daytona.exe",
+    "profile": "Daytona3NSE.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "DeadHeat",
+    "title": "DeadHeat",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\DeadHeat.game\\a.elf",
+    "core": "ElfLdr2",
+    "executable": "a.elf",
+    "profile": "DeadHeat.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "FNFDrift",
+    "title": "The Fast and the Furious Drift",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\FNFDrift.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "",
+    "profile": "FNFDrift.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "FNFSB",
+    "title": "The Fast and the Furious Super Bikes",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\FNFSB.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "FNFSB.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "FNFSB2",
+    "title": "Super Bikes 2",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\FNFSB2.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "FNFSB2.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "FNFSC",
+    "title": "The Fast and the Furious SuperCars",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\FNFSC.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "FNFSC.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "H2Overdrive",
+    "title": "H2Overdrive",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\H2Overdrive.game\\sdaemon.exe",
+    "core": "TeknoParrot",
+    "executable": "sdaemon.exe",
+    "profile": "H2Overdrive.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "MKDX118",
+    "title": "Mario Kart: Arcade GP DX 1.18",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\MKDX118.game\\MK_AGP3_FINAL.exe",
+    "core": "TeknoParrot",
+    "executable": "MK_AGP3_FINAL.exe",
+    "profile": "MKDX118.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "MKDXUSA106",
+    "title": "MKDXUSA106",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\MKDXUSA106.game\\MK_AGP3_FINAL.exe",
+    "core": "TeknoParrot",
+    "executable": "MK_AGP3_FINAL.exe",
+    "profile": "MKDXUSA106.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "SR3",
+    "title": "SR3",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\SR3.game\\Rally\\Rally.exe",
+    "core": "TeknoParrot",
+    "executable": "",
+    "profile": "SR3.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "SRG",
+    "title": "Storm Racer G",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\SRG.game\\bin\\racing.exe",
+    "core": "TeknoParrot",
+    "executable": "racing.exe",
+    "profile": "SRG.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "SSASR",
+    "title": "Sonic & SEGA All-Stars Racing",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\SSASR.game\\game.exe",
+    "core": "TeknoParrot",
+    "executable": "",
+    "profile": "SSASR.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "StormRider",
+    "title": "Storm Rider",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\StormRider.game\\all_test\\game\\Gold\\motobike.exe",
+    "core": "TeknoParrot",
+    "executable": "motobike.exe",
+    "profile": "StormRider.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "WackyRaces",
+    "title": "Wacky Races",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\WackyRaces.game\\Launcher.exe",
+    "core": "TeknoParrot",
+    "executable": "Launcher.exe",
+    "profile": "WackyRaces.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  },
+  {
+    "id": "or2spdlx",
+    "title": "OutRun 2 SP SDX",
+    "sourceGamePath": "D:\\Game Library\\Large Roms\\Arcade (TeknoParrot)\\or2spdlx.game\\or2g\\disk0\\Jennifer\\Jennifer_VGA",
+    "core": "Lindbergh",
+    "executable": "",
+    "profile": "or2spdlx.xml",
+    "mode": "native",
+    "operatorNote": "Experimental same-PC linking. If offered, enable cabinet link and set cabinet numbers 1 / 2 in the game test menu. Matching game revision/region required."
+  }
+]

@@ -1,0 +1,42 @@
+name: SDS Native LAN update package
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-native-kit/distribution/**', '.github/workflows/sds-native-distribution.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: SDS-Native-LAN-host
+          run-id: 52339132400
+          github-token: ${{ github.token }}
+          path: pinned-host
+      - uses: actions/download-artifact@v4
+        with:
+          name: SDS-Native-LAN-helper-tests
+          run-id: 52339132400
+          github-token: ${{ github.token }}
+          path: pinned-helpers
+      - name: Assemble and verify update for Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $expected='170A2774316EF5FB0683FD6F16679137C02A890D691B528E44E32B10337D33FF'
+          if($expected -notin @(Get-Content sds-native-kit/distribution/payload/accepted-hosts.txt)){throw 'Audio3a baseline missing from allowlist'}
+          & ./sds-native-kit/distribution/Assemble-Package.ps1 -HostDirectory ./pinned-host -HelperDirectory ./pinned-helpers -OutputDirectory ./release-package
+          $hashes=Get-Content release-package/payload/hashes.json -Raw|ConvertFrom-Json
+          foreach($p in $hashes.PSObject.Properties){if((Get-FileHash (Join-Path release-package $p.Name)).Hash -ne $p.Value){throw "Package digest mismatch: $($p.Name)"}}
+          if(@(Get-ChildItem release-package/Profiles -Recurse -Filter *.xml).Count -ne 36){throw 'Expected 18 paired profiles'}
+          New-Item -ItemType Directory -Force release|Out-Null
+          Compress-Archive -Path release-package/* -DestinationPath release/SDS-TeknoParrot-Native-LAN-Test1a-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDS-TeknoParrot-Native-LAN-Test1a-Windows-x64
+          path: release/

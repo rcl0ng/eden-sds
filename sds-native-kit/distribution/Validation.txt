@@ -1,0 +1,31 @@
+SDS TeknoParrot Native LAN Test 1
+
+PASS: 36 XMLs parsed (18 player pairs), with native logical XInput index 0.
+PASS: credential/password/token/secret fields empty in distributed profiles.
+PASS: exposed online matching and score upload disabled.
+PASS: Sonic A accelerate / RT brake / LT item in both profiles.
+PASS: Windows PowerShell 5.1 syntax checks on installer and launcher scripts.
+PASS: PowerShell 5.1 and PowerShell 7 transactional installer fixtures:
+      optional missing paths staged, profiles archived after hash verification,
+      non-profile files retained, secondary CHD preserved, existing core retained,
+      frontend and collection updated, byte-exact restoration on undo.
+      Run 52338223304 (commit 8a1b976a23b9dd2f7fa80f70908a4811ba7ee5c6).
+PASS: native helpers built with static MSVC runtime, x86 and x64.
+PASS: private logical controller maps to the correct physical slot in both seats.
+PASS: named pipe namespace separation.
+PASS: same-port loopback UDP broadcast request and reply, both directions.
+PASS: distinct per-seat IP and MAC identity returned inside each game process.
+PASS: x64 parent -> x86 child injection.
+PASS: quit removes owned game process; unrelated application remains alive.
+      Run 52338555077 (commit f25f52d9d9d3a3f36d3606c12e07bf524010536d).
+
+These are synthetic Windows tests, NOT 18 actual game compatibility tests.
+No ROMs were run in CI. Real linking, two-client audio, cabinet test menus,
+fullscreen behavior and licensing require testing on your installed games.
+
+FINAL PASSES:
+Host stale-native-PID audio fallback and original console route tests passed.
+Windows native build/helpers: 52339132400 (294532c5b19ff6401987170a7abab644b94ffd22).
+Final installer PS5.1/PS7: 52339455976 (3ff2ae6b2478e4ad0e9a24ee8ecf7d90d2d1ff4e).
+
+TEST1a: Adds the independently verified Audio3a host hash omitted from Test1. Unknown host rejection is retained.
