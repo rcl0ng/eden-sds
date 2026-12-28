@@ -1,0 +1,27 @@
+name: SDS Audio3a installer compatibility
+on:
+  push:
+    branches: [sds-host-audio3]
+    paths: ['sds-audio3a-kit/**', '.github/workflows/sds-audio3a-installer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scripts and run transactional installer fixture
+        shell: ${{ matrix.engine }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem sds-audio3a-kit -Recurse -Filter *.ps1 | ForEach-Object {
+            $t=$null;$e=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e|Out-String)}
+          }
+          & ./sds-audio3a-kit/tests/Installer.Tests.ps1 -Kit ./sds-audio3a-kit
