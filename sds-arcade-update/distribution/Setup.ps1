@@ -8,13 +8,18 @@ foreach($file in 'SunshineDualScreen.exe','Common.ps1','Native-LAN.json','TeknoP
 }
 $hashes=Get-Content -LiteralPath "$PSScriptRoot\Payload-Hashes.json" -Raw|ConvertFrom-Json
 foreach($row in $hashes){$file=Join-Path $PSScriptRoot $row.path;if((Get-Hash $file) -ne $row.sha256){throw "Update payload damaged: $($row.path)"}}
+$hostUpgrade=Test-Path -LiteralPath "$PSScriptRoot\Payload\SunshineDualScreen.exe" -PathType Leaf
+if($hostUpgrade){
+ $current=Get-Hash "$base\SunshineDualScreen.exe";$next=Get-Hash "$PSScriptRoot\Payload\SunshineDualScreen.exe"
+ if($current -notin @('5BD4018DAAA9BB24664C8AB8CF3E92F0C587E51117559955DBE0E1B9839B57F7',$next)){throw "Display recovery update requires the working Fresh Session Roles host. Installed SHA256: $current. No files changed."}
+}
 $changes=New-Object 'Collections.Generic.List[object]'
 foreach($file in Get-ChildItem -LiteralPath "$PSScriptRoot\Payload" -File -Recurse){
  $relative=$file.FullName.Substring((Join-Path $PSScriptRoot 'Payload').Length).TrimStart('\')
  Add-Change $changes ('SunshineDualScreen\'+$relative) ([IO.File]::ReadAllBytes($file.FullName))
 }
-$native=@(Get-Content -LiteralPath "$base\Native-LAN.json" -Raw|ConvertFrom-Json)
-$core=@(Get-Content -LiteralPath "$base\TeknoParrot-SDS.json" -Raw|ConvertFrom-Json)
+$native=Get-Content -LiteralPath "$base\Native-LAN.json" -Raw|ConvertFrom-Json
+$core=Get-Content -LiteralPath "$base\TeknoParrot-SDS.json" -Raw|ConvertFrom-Json
 $ids=@{};$count=0
 foreach($group in @(@{rows=$native;mode='native'},@{rows=$core;mode='core'})){
  foreach($g in $group.rows){
@@ -43,8 +48,8 @@ foreach($seat in 1,2){
 }
 $hostHash=Get-Hash "$base\SunshineDualScreen.exe"
 $backup=Commit-Changes $Root $changes
-if((Get-Hash "$base\SunshineDualScreen.exe") -ne $hostHash){throw 'Host changed unexpectedly during update'}
+if(!$hostUpgrade -and (Get-Hash "$base\SunshineDualScreen.exe") -ne $hostHash){throw 'Host changed unexpectedly during update'}
 Write-Host "Installed XML launch update: $count player profiles; private UI instances; borderless fullscreen; Flycast private pads; logging."
 Write-Host "Verified rollback: $backup"
-Write-Host 'Start SDS normally. Test Sonic racing, then Manx TT, then Flycast. Keep the HDMI switch on Windows for these tests.'
-Write-Host 'Your SDS host, Resume, pairings, game data, saves, collections, drivers and regular RetroBat were retained.'
+Write-Host 'Start SDS normally. Test Sonic racing, then Manx TT, then Flycast. Then test switching HDMI away and back; display recovery is new and needs your hardware test.'
+Write-Host 'Resume, starter roles, pairings, game data, saves, collections, drivers and regular RetroBat were retained. HDMI monitor/dongle duplication is preserved.'

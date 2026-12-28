@@ -17,6 +17,9 @@ namespace sds {
   thread_local int player=0;
   namespace {
     std::mutex guard;
+    std::mutex topology;
+    VIRTUAL_DISPLAY_ADD_OUT ownedIds[2]{};
+    bool resolvePair(const VIRTUAL_DISPLAY_ADD_OUT (&ids)[2]);
     HANDLE dev=INVALID_HANDLE_VALUE;
     std::string monitors[2];
     SeatLedger seats;
@@ -91,7 +94,7 @@ namespace sds {
       if(!GetClientRect(h,&r)||!ClientToScreen(h,&p))return false;
       OffsetRect(&r,p.x,p.y);return true;
     }
-    void placeLoop(std::stop_token stop,std::wstring one,std::wstring two){
+    void placeLoop(std::stop_token stop){
       SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
       wchar_t file[2048];DWORD n=GetModuleFileNameW(nullptr,file,2048);
       if(!n||n>=2048)return;
@@ -106,11 +109,17 @@ namespace sds {
       std::chrono::steady_clock::time_point nextTry[3]{};
       auto revision=placement_revision.load();
       std::string status[3],last;
+      ULONGLONG nextTopology=0;
       auto report=[&](const std::string &msg){if(last!=msg){log(msg);last=msg;}};
       for(;!stop.stop_requested();Sleep(350)){
         auto latest=placement_revision.load();
         if(revision!=latest){revision=latest;for(int k=0;k<3;k++){prev[k]=nullptr;tries[k]=0;status[k].clear();nextTry[k]={};}log("Placement refreshed epoch="+std::to_string(revision));}
-        Targets t{{one,two}};
+        if(GetTickCount64()>=nextTopology){
+          if(!resolvePair(ownedIds))report("Display recovery pending: owned SDS targets unavailable; physical clone group retained");
+          nextTopology=GetTickCount64()+2000;
+        }
+        Targets t{};
+        {std::lock_guard routeLock(topology);for(int i=0;i<2;i++)t.name[i]=std::wstring(monitors[i].begin(),monitors[i].end());}
         EnumDisplayMonitors(nullptr,nullptr,monitor_cb,reinterpret_cast<LPARAM>(&t));
         RECT overlap{};
         if(!t.found[0]||!t.found[1]||IntersectRect(&overlap,&t.bounds[0],&t.bounds[1])){
@@ -167,7 +176,7 @@ namespace sds {
       }
     }
     // Add only the target created by this session. Keep existing clone groups and modes.
-    bool extendOwned(const VIRTUAL_DISPLAY_ADD_OUT &added,const std::string &label){
+    bool extendOwned(const VIRTUAL_DISPLAY_ADD_OUT &added,const std::string &label,bool reposition=false){
       UINT32 pc=0,mc=0;
       if(GetDisplayConfigBufferSizes(QDC_ALL_PATHS,&pc,&mc)||!pc)return false;
       std::vector<DISPLAYCONFIG_PATH_INFO> all(pc),active;
@@ -181,7 +190,7 @@ namespace sds {
         if(owned(p)){
           bool shared=false;
           for(auto &q:all)if((q.flags&DISPLAYCONFIG_PATH_ACTIVE)&&!owned(q)&&p.sourceInfo.id==q.sourceInfo.id&&same(p.sourceInfo.adapterId,q.sourceInfo.adapterId))shared=true;
-          if(!shared)return true;
+          if(!shared&&!reposition)return true;
           continue;
         }
         if(p.sourceInfo.modeInfoIdx>=mc)return false;
@@ -246,14 +255,16 @@ namespace sds {
       }
     };
     bool resolvePair(const VIRTUAL_DISPLAY_ADD_OUT (&ids)[2]){
+      // Separate from the lifecycle/seat lock: shutdown can join placement safely.
+      std::lock_guard routeLock(topology);
       StablePair stable;
-      std::string last;
+      static std::string last;
       for(int k=0;k<70;k++,Sleep(80)){
         UINT32 pc=0,mc=0;
-        if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&pc,&mc)||!pc){stable={};continue;}
+        if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&pc,&mc)||!pc){monitors[0].clear();monitors[1].clear();std::remove("config/screens.txt");stable={};continue;}
         std::vector<DISPLAYCONFIG_PATH_INFO> paths(pc);
         std::vector<DISPLAYCONFIG_MODE_INFO> modes(mc);
-        if(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&pc,paths.data(),&mc,modes.data(),nullptr)){stable={};continue;}
+        if(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&pc,paths.data(),&mc,modes.data(),nullptr)){monitors[0].clear();monitors[1].clear();std::remove("config/screens.txt");stable={};continue;}
         paths.resize(pc);
         auto same=[](LUID a,LUID b){return a.HighPart==b.HighPart&&a.LowPart==b.LowPart;};
         bool found[2]{},shared[2]{};
@@ -283,11 +294,19 @@ namespace sds {
         if(last!=state){log("Pair check"+state);last=state;}
         bool ok=found[0]&&found[1]&&!shared[0]&&!shared[1]&&names[0]!=names[1]&&!IntersectRect(&common,&bounds[0],&bounds[1]);
         if(stable.accept(state,ok)){
-          monitors[0]=names[0];monitors[1]=names[1];log("Stable pair"+state);return true;
+          bool changed=monitors[0]!=names[0]||monitors[1]!=names[1];
+          if(changed){
+            std::ofstream out("config/screens.txt.next");out<<names[0]<<"\n"<<names[1]<<"\n";out.close();
+            if(!out||!MoveFileExW(L"config/screens.txt.next",L"config/screens.txt",MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){log("Display routing file publication failed");return false;}
+            monitors[0]=names[0];monitors[1]=names[1];
+            log("Stable pair recovered; existing physical clones preserved"+state);
+          }
+          return true;
         }
+        if(!ok){monitors[0].clear();monitors[1].clear();std::remove("config/screens.txt");}
         if(!ok&&(k==9||k==27||k==46)){
-          int i=!found[0]?0:!found[1]?1:shared[1]?1:shared[0]?0:-1;
-          if(i>=0)extendOwned(ids[i],i?"SDS P2":"SDS P1");
+          int i=!found[0]?0:!found[1]?1:shared[1]?1:shared[0]?0:IntersectRect(&common,&bounds[0],&bounds[1])?1:-1;
+          if(i>=0)extendOwned(ids[i],i?"SDS P2":"SDS P1",found[0]&&found[1]&&!shared[0]&&!shared[1]);
         }
       }
       return false;
@@ -300,7 +319,8 @@ namespace sds {
       if(watchdog.joinable()) watchdog.join();
       for(int i=0;i<2;i++){
         if(created[i]) log("P"+std::to_string(i+1)+(RemoveVirtualDisplay(dev,guids[i])?" removal accepted":" removal failed"));
-        created[i]=false; monitors[i].clear();
+        created[i]=false;
+        {std::lock_guard routeLock(topology);monitors[i].clear();ownedIds[i]={};}
       }
       if(dev!=INVALID_HANDLE_VALUE) CloseHandle(dev);
       dev=INVALID_HANDLE_VALUE;
@@ -309,7 +329,7 @@ namespace sds {
   }
   bool prepare(){
     std::lock_guard lock(guard);
-    if(!monitors[1].empty()) return true;
+    if(created[0]&&created[1]) return resolvePair(ownedIds);
     log("0.2.0 preparing virtual displays");
     dev=OpenDevice(&SUVDA_INTERFACE_GUID);
     if(dev==INVALID_HANDLE_VALUE || !CheckProtocolCompatible(dev)){
@@ -318,7 +338,8 @@ namespace sds {
     VIRTUAL_DISPLAY_GET_WATCHDOG_OUT w{};
     if(!GetWatchdogTimeout(dev,w)){closePair();return false;}
     watchdog=std::jthread([](std::stop_token stop){while(!stop.stop_requested()){PingDriver(dev);Sleep(250);}});
-    VIRTUAL_DISPLAY_ADD_OUT ids[2]{};
+    for(auto &id:ownedIds)id={};
+    auto &ids=ownedIds;
     for(int i=0;i<2;i++){
       auto &out=ids[i];
       const char *name=i?"SDS P2":"SDS P1";
@@ -328,15 +349,11 @@ namespace sds {
       if(!i)Sleep(150);
     }
     if(!resolvePair(ids)){log("No stable independent SDS pair, releasing both");closePair();return false;}
-    std::ofstream out("config/screens.txt");
-    out<<monitors[0]<<"\n"<<monitors[1]<<"\n";
-    out.close();
-    if(!out){log("Cannot write screen list");closePair();return false;}
-    placement=std::jthread(placeLoop,std::wstring(monitors[0].begin(),monitors[0].end()),std::wstring(monitors[1].begin(),monitors[1].end()));
+    placement=std::jthread(placeLoop);
     return true;
   }
   void cleanup(){std::lock_guard lock(guard);closePair();}
-  std::string monitor(int n){std::lock_guard lock(guard);return n>=1&&n<=2?monitors[n-1]:"";}
+  std::string monitor(int n){std::lock_guard lock(topology);return n>=1&&n<=2&&!monitors[n-1].empty()?monitors[n-1]:"SDS-DISPLAY-UNAVAILABLE-P"+std::to_string(n);}
   void fresh(){
     std::lock_guard lock(guard);seats.fresh();placement_revision=seats.epoch();
     for(int n:{1,2})for(auto suffix:{".online",".pid",".audio.pid",".native.active"})std::remove(("config/p"+std::to_string(n)+suffix).c_str());
@@ -350,7 +367,7 @@ namespace sds {
   bool reserve(std::uint32_t request,const std::string& identity){
     std::lock_guard lock(guard);auto lease=seats.reserve(request,identity);
     if(!lease){log("Seat reservation denied request="+std::to_string(request));return false;}
-    log("Seat reserved epoch="+std::to_string(lease.epoch)+" request="+std::to_string(request)+" P"+std::to_string(lease.seat)+" display="+monitors[lease.seat-1]+" audio="+std::to_string(lease.seat)+" logical-pad="+std::to_string(lease.seat-1));return true;
+    log("Seat reserved epoch="+std::to_string(lease.epoch)+" request="+std::to_string(request)+" P"+std::to_string(lease.seat)+" display="+monitor(lease.seat)+" audio="+std::to_string(lease.seat)+" logical-pad="+std::to_string(lease.seat-1));return true;
   }
   SeatLease claim(std::uint32_t request){
     std::lock_guard lock(guard);auto lease=seats.claim(request);
@@ -366,3 +383,4 @@ namespace sds {
     }else log("Ignored late disconnect from prior epoch="+std::to_string(lease.epoch));
   }
 }
+
