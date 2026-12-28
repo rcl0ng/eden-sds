@@ -323,7 +323,7 @@ namespace platf {
         return -1;
       }
 
-      if(gp_type==Xbox360Wired){ULONG slot=0;auto result=vigem_target_x360_get_user_index(client.get(),gamepad.gp.get(),&slot);
+      if(vigem_target_get_type(gamepad.gp.get())==Xbox360Wired){ULONG slot=0;auto result=vigem_target_x360_get_user_index(client.get(),gamepad.gp.get(),&slot);
         BOOST_LOG(info)<<"SDS ViGEm allocation logical-index="<<id.globalIndex<<" actual-XInput-slot="<<(VIGEM_SUCCESS(result)?std::to_string(slot):"unavailable");}
       gamepad.feedback_queue = std::move(feedback_queue);
 
@@ -358,8 +358,8 @@ namespace platf {
       }
 
       gamepad.client_relative_index = id.clientRelativeIndex;
-      if(gp_type==Xbox360Wired){ULONG slot=0;auto result=vigem_target_x360_get_user_index(client.get(),gamepad.gp.get(),&slot);
-        BOOST_LOG(info)<<"SDS ViGEm allocation logical-index="<<id.globalIndex<<" actual-XInput-slot="<<(VIGEM_SUCCESS(result)?std::to_string(slot):"unavailable");}
+      if(vigem_target_get_type(gamepad.gp.get())==Xbox360Wired){ULONG slot=0;auto result=vigem_target_x360_get_user_index(client.get(),gamepad.gp.get(),&slot);
+        BOOST_LOG(info)<<"SDS ViGEm rebind logical-index="<<id.globalIndex<<" actual-XInput-slot="<<(VIGEM_SUCCESS(result)?std::to_string(slot):"unavailable");}
       gamepad.feedback_queue = std::move(feedback_queue);
       gamepad.last_rumble = {};
       gamepad.last_rgb_led = {};
