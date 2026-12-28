@@ -21,7 +21,7 @@ Write-Host 'PASS: C# window helper compiled and refuses missing target.'
 # Capture live small dumps from validated seat processes without stopping them.
 $children=@();$zip=$null
 try{
- foreach($seat in 1,2){$dir="$root\emulators\SDS-TEKNOPARROT-P$seat\Games\fixture";New-Item -ItemType Directory -Force $dir|Out-Null;Copy-Item "$Tools\SeatProbe64.exe" "$dir\Game.exe";$p=Start-Process "$dir\Game.exe" -ArgumentList @('hold',('"'+$dir+'\probe.pid"')) -PassThru -WindowStyle Hidden;$children+=,$p;Set-Content "$base\config\p$seat.pid" $p.Id}
+ foreach($seat in 1,2){$dir="$root\emulators\SDS-TEKNOPARROT-P$seat\Games\fixture";New-Item -ItemType Directory -Force $dir|Out-Null;$bits=if($seat -eq 1){64}else{32};Copy-Item "$Tools\SeatProbe$bits.exe" "$dir\Game.exe";$p=Start-Process "$dir\Game.exe" -ArgumentList @('hold',('"'+$dir+'\probe.pid"')) -PassThru -WindowStyle Hidden;$children+=,$p;Set-Content "$base\config\p$seat.pid" $p.Id}
  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$base\Capture-Arcade-Stall.ps1" -Root $root
  if($LASTEXITCODE){throw 'Stall collector failed'}
  $zip=Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter SDS-Arcade-Stall-*.zip|Sort-Object LastWriteTime -Descending|Select-Object -First 1
