@@ -1403,7 +1403,9 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message","SDS could not create two displays");return;
     }
     auto launch_session = make_launch_session(host_audio, args);
-    const auto identity=(launch_session->unique_id.empty()||launch_session->unique_id=="unknown")?request->remote_endpoint().address().to_string():launch_session->unique_id;
+    // Moonlight Android deliberately sends a constant protocol uniqueid.
+    // Retain the existing per-origin identity; only its lifecycle changes.
+    const auto identity=request->remote_endpoint().address().to_string();
     if(!sds::reserve(launch_session->id,identity)){tree.put("root.gamesession",0);tree.put("root.<xmlattr>.status_code",409);tree.put("root.<xmlattr>.status_message","Both SDS seats are reserved; end the session to start fresh");return;}
     if(sds_new_session)input::prime_sds_gamepads();
 
@@ -1533,7 +1535,9 @@ namespace nvhttp {
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args);
-    const auto identity=(launch_session->unique_id.empty()||launch_session->unique_id=="unknown")?request->remote_endpoint().address().to_string():launch_session->unique_id;
+    // Moonlight Android deliberately sends a constant protocol uniqueid.
+    // Retain the existing per-origin identity; only its lifecycle changes.
+    const auto identity=request->remote_endpoint().address().to_string();
     if(!sds::reserve(launch_session->id,identity)){tree.put("root.resume",0);tree.put("root.<xmlattr>.status_code",409);tree.put("root.<xmlattr>.status_message","Both SDS seats are reserved; end the session to start fresh");return;}
     BOOST_LOG(info)<<"SDS Resume retained current seat generation";
 
