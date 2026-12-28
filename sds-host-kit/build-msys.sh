@@ -30,7 +30,7 @@ build_one(){
   local f="$1";local o="cmake-build-link/${f//\//_}.o"
   if [[ -s "$o" && -f "$o.done" ]];then return;fi
   echo "Compiling $f"
-  FLAGS='' bash compile "$f"
+  if ! FLAGS='' bash compile "$f";then return 255;fi
   touch "$o.done"
 }
 export -f build_one

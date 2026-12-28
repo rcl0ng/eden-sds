@@ -4,6 +4,9 @@ on:
     branches: [sds-host-audio3]
     paths: ['sds-host-kit/**', '.github/workflows/sds-host-audio3.yml']
   workflow_dispatch:
+concurrency:
+  group: sds-host-audio3
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
