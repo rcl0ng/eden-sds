@@ -1,6 +1,6 @@
 LIBRARY PadFixture
 EXPORTS
- XInputGetState
- XInputGetCapabilities
- XInputSetState
- XInputEnable
+ XInputGetState=FixtureGetState
+ XInputGetCapabilities=FixtureGetCapabilities
+ XInputSetState=FixtureSetState
+ XInputEnable=FixtureEnable
