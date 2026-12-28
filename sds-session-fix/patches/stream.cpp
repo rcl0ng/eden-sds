@@ -2226,6 +2226,8 @@ namespace stream {
      * @brief Wait for worker threads owned by the session to exit.
      */
     void join(session_t &session) {
+      // A cancelled pending RTSP request may never have started any workers.
+      if(!session.videoThread.joinable()&&!session.audioThread.joinable())return;
       // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
       // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
       // The alternative is that Sunshine can never start another session until it's manually restarted.
@@ -2278,6 +2280,9 @@ namespace stream {
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
+      session.state.store(state_e::STARTING,std::memory_order_release);
+      bool started=false;
+      auto start_guard=util::fail_guard([&]{if(!started)session.state.store(state_e::STOPPED,std::memory_order_release);});
 
 
       session.broadcast_ref = broadcast.ref();
@@ -2314,6 +2319,7 @@ namespace stream {
 
       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
+      started=true;
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
         platf::streaming_will_start();

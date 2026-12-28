@@ -1396,7 +1396,7 @@ namespace nvhttp {
     }
 
     const bool sds_new_session=appid>0 && current_appid==0;
-    if(sds_new_session){rtsp_stream::terminate_sessions();sds::fresh();}
+    if(sds_new_session){sds::end("fresh launch boundary");rtsp_stream::terminate_sessions();sds::fresh();}
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     if (!sds::prepare()) {
       tree.put("root.gamesession",0); tree.put("root.<xmlattr>.status_code",503);
@@ -1610,8 +1610,8 @@ namespace nvhttp {
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
 
-    rtsp_stream::terminate_sessions();
     sds::end("client cancel/reset");
+    rtsp_stream::terminate_sessions();
 
     if (proc::proc.running() > 0) {
       proc::proc.terminate();
