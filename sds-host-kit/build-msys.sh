@@ -3,7 +3,7 @@ set -euo pipefail
 cd sds-host-kit
 cat source/part-* > Source.zip
 printf '%s  %s\n' "$(cat source.sha256)" Source.zip | sha256sum -c -
-unzip -q Source.zip -d build-src
+unzip -oq Source.zip -d build-src
 cd build-src/source
 curl -fL --retry 3 https://github.com/LizardByte/build-deps/releases/download/v2026.910.121303/Windows-AMD64-ffmpeg.tar.gz -o ffmpeg.tar.gz
 printf '%s  %s\n' ee79a7a295e8fbd24305a3f4ec94a06f550e0b52f49cb1c4535f649e2dd8b234 ffmpeg.tar.gz | sha256sum -c -
@@ -19,15 +19,20 @@ ENV
 python - <<'PY'
 from pathlib import Path
 p=Path('compile')
-s=p.read_text().replace('-O0 -g0','-O1 -g0')
+s=p.read_text()
 s=s.replace('|| { echo "$F"; grep \'error:\' $o.log|head -2; }','|| { cat $o.log; exit 1; }')
 p.write_text(s)
 PY
 mkdir -p cmake-build-link dist
-while read -r f; do
+build_one(){
+  local f="$1";local o="cmake-build-link/${f//\//_}.o"
+  if [[ -s "$o" && -f "$o.done" ]];then return;fi
   echo "Compiling $f"
   FLAGS='' bash compile "$f"
-done < sources.txt
+  touch "$o.done"
+}
+export -f build_one
+xargs -P2 -I{} bash -c 'build_one "$1"' _ '{}' < sources.txt
 # Keep optional MSVC/MinGW ABI duplicates confined to the existing compatibility bridge.
 g++ -static -s -o dist/SunshineDualScreen.exe cmake-build-link/*.o \
  -Wl,--allow-multiple-definition,--gc-sections,--start-group \

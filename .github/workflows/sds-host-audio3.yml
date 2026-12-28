@@ -31,6 +31,11 @@ jobs:
             mingw-w64-ucrt-x86_64-libvpl
             mingw-w64-ucrt-x86_64-amf-headers
             mingw-w64-ucrt-x86_64-directxmath
+      - uses: actions/cache/restore@v4
+        with:
+          path: sds-host-kit/build-src/source/cmake-build-link
+          key: sds-audio3-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-${{ github.run_id }}
+          restore-keys: sds-audio3-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-
       - name: Compile host and verify seat routes
         shell: msys2 {0}
         run: bash sds-host-kit/build-msys.sh
@@ -63,3 +68,8 @@ jobs:
         with:
           name: SDS-Audio3-build-logs
           path: sds-host-kit/build-src/source/cmake-build-link/*.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: sds-host-kit/build-src/source/cmake-build-link
+          key: sds-audio3-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-${{ github.run_id }}

@@ -1,0 +1,109 @@
+--- a/multi/src/sds_routes.h
++++ b/multi/src/sds_routes.h
+@@ -9,10 +9,24 @@
+     {L"DC",L"flycast.exe"},{L"GC",L"Dolphin.exe"},{L"PS2",L"pcsx2-qt.exe"},
+     {L"PS2",L"pcsx2.exe"},{L"PS3",L"rpcs3.exe"},{L"XBOX",L"xemu.exe"},
+     {L"X360",L"xenia_canary_netplay.exe"},{L"X360",L"xenia_canary.exe"},{L"X360",L"xenia.exe"},
+-    {L"SWITCH",L"eden.exe"},{L"SWITCH2",L"mkw.exe"}};
++    {L"SWITCH",L"eden.exe"},{L"SWITCH2",L"mkw.exe"},
++    {L"GB",L"Gearboy.exe"},{L"LYNX",L"Gearlynx.exe"},{L"GG",L"Gearsystem.exe"}};
+   for(auto &t:targets)for(int p:{1,2}){
+     std::wstring expected=std::wstring(L"emulators\\SDS-")+t.folder+L"-P"+std::to_wstring(p)+L"\\"+t.exe;
+     if(!_wcsicmp(relative.c_str(),expected.c_str()))return p;
++  }
++  // TeknoParrot puts its game cores in version-dependent subdirectories.
++  // Require the seat folder boundary and an approved core leaf; never its UI.
++  static const wchar_t* arcade[]={L"TeknoModel1.exe",L"TeknoModel2.exe",
++    L"TeknoVUnit.exe",L"TeknoZeus.exe",L"TeknoVegas.exe"};
++  for(int p:{1,2}){
++    std::wstring prefix=L"emulators\\SDS-TEKNOPARROT-P"+std::to_wstring(p)+L"\\";
++    if(relative.size()<=prefix.size() || _wcsnicmp(relative.c_str(),prefix.c_str(),prefix.size()))continue;
++    auto tail=relative.substr(prefix.size());
++    if(tail.find(L"..")!=std::wstring::npos || tail.find(L':')!=std::wstring::npos)continue;
++    auto slash=tail.find_last_of(L'\\');
++    auto leaf=tail.substr(slash==std::wstring::npos?0:slash+1);
++    for(auto exe:arcade)if(!_wcsicmp(leaf.c_str(),exe))return p;
+   }
+   return -1;
+ }
+--- a/multi/src/sds_audio.cpp
++++ b/multi/src/sds_audio.cpp
+@@ -11,6 +11,8 @@
+ #include <chrono>
+ #include <atomic>
+ #include <algorithm>
++#include <cmath>
++#include <cstdint>
+ namespace sds {
+ using Microsoft::WRL::ComPtr;
+ using Clock=std::chrono::steady_clock;
+@@ -49,8 +51,22 @@
+     HANDLE process=nullptr;
+     DWORD pid=0;
+     int channels=2;
++    uint64_t framesSeen=0,nonzeroSamples=0,silentFrames=0;
++    float peak=0;
++    Clock::time_point report=Clock::now();
++    void log(const std::string &text){
++      std::ofstream("config/audio"+std::to_string(player)+".log",std::ios::app)
++        <<"SDS-Audio3 P"<<player<<" PID "<<pid<<" "<<text<<"\n";
++    }
++    void stats(){
++      if(!pid)return;
++      log("frames="+std::to_string(framesSeen)+" nonzero-samples="+std::to_string(nonzeroSamples)+
++        " silent-frames="+std::to_string(silentFrames)+" peak="+std::to_string(peak));
++    }
+     Clock::time_point next=Clock::now(),poll{},retry{};
+     void clear(){
++      stats();
++      framesSeen=nonzeroSamples=silentFrames=0;peak=0;report=Clock::now();
+       feed.Reset();if(client)client->Stop();client.Reset();
+       if(process)CloseHandle(process);
+       process=nullptr;pending.clear();pid=0;
+@@ -62,7 +78,12 @@
+       if(!process)return E_ACCESSDENIED;
+       WCHAR path[1024]{};DWORD n=1024;
+       if(!QueryFullProcessImageNameW(process,0,path,&n))return E_FAIL;
+-      if(absoluteRole(path)!=player || !playerProcess(player,target))return E_ACCESSDENIED;
++      int role=absoluteRole(path);
++      bool owned=playerProcess(player,target);
++      if(role!=player || !owned){
++        log("route denied target="+std::to_string(target)+" role="+std::to_string(role)+" owned="+std::to_string(owned));
++        return E_ACCESSDENIED;
++      }
+       struct Params {DWORD type,pid,mode;} param{1,target,0};
+       PROPVARIANT arg{};arg.vt=VT_BLOB;arg.blob.cbSize=sizeof(param);arg.blob.pBlobData=(BYTE*)&param;
+       ComPtr<Completion> cb;cb.Attach(new Completion);
+@@ -76,7 +97,9 @@
+       r=client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,200000,0,&fmt,nullptr);
+       if(FAILED(r))return r;
+       r=client->GetService(IID_PPV_ARGS(&feed));if(FAILED(r))return r;
+-      pid=target;return client->Start();
++      pid=target;r=client->Start();
++      if(SUCCEEDED(r))log("process capture started (stereo 48000 Hz); desktop mix excluded");
++      return r;
+     }
+     /// Pace silence while no game is running, and use bounded buffering during gameplay.
+     void run(std::vector<float>& out){
+@@ -97,12 +120,19 @@
+         for(int k=0;k<8;k++){
+           BYTE *bytes=nullptr;UINT32 frames=0;DWORD flags=0;
+           HRESULT r=feed->GetBuffer(&bytes,&frames,&flags,nullptr,nullptr);
+-          if(FAILED(r)){clear();break;}
++          if(FAILED(r)){log("GetBuffer failed HRESULT="+std::to_string((unsigned long)r));clear();break;}
+           if(!frames)break;
+-          for(UINT32 i=0;i<frames*2;i++)pending.push_back((flags&AUDCLNT_BUFFERFLAGS_SILENT)||!bytes?0.0f:reinterpret_cast<short*>(bytes)[i]/32768.0f);
++          framesSeen+=frames;
++          if((flags&AUDCLNT_BUFFERFLAGS_SILENT)||!bytes)silentFrames+=frames;
++          for(UINT32 i=0;i<frames*2;i++){
++            float value=(flags&AUDCLNT_BUFFERFLAGS_SILENT)||!bytes?0.0f:reinterpret_cast<short*>(bytes)[i]/32768.0f;
++            if(value!=0){++nonzeroSamples;peak=std::max(peak,std::abs(value));}
++            pending.push_back(value);
++          }
+           feed->ReleaseBuffer(frames);
+         }
+       }
++      if(feed && now-report>=10s){stats();report=now;}
+       while(pending.size()>9600)pending.pop_front();
+       for(size_t i=0;i<out.size()&&!pending.empty();++i){out[i]=pending.front();pending.pop_front();}
+       if(now-next>30ms)next=Clock::now();
