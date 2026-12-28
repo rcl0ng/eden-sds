@@ -1,0 +1,35 @@
+name: SDS final installer integration check
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-final-check/**', '.github/workflows/sds-final-check.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified helper and host artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52363989356 -R rcl0ng/eden-sds -n SDS-Arcade-XML-Update -D final-tools
+          if($LASTEXITCODE){throw 'Helper artifact download failed'}
+          gh run download 52353247572 -R rcl0ng/eden-sds -n SDS-Session-Routing-Windows-x64 -D old-host
+          if($LASTEXITCODE){throw 'Working host artifact download failed'}
+          gh run download 52363989154 -R rcl0ng/eden-sds -n SDS-Session-Routing-Windows-x64 -D new-host
+          if($LASTEXITCODE){throw 'Recovery host artifact download failed'}
+      - name: Upgrade and roll back actual host binaries plus both emulator seats
+        shell: powershell
+        run: |
+          Remove-Item -LiteralPath 'final-tools/Installer fixture with spaces' -Recurse -Force -ErrorAction SilentlyContinue
+          & ./sds-final-check/Run-InstallerTests.ps1 -Tools ./final-tools -OldHost (Resolve-Path './old-host/SunshineDualScreen.exe').Path -NewHost (Resolve-Path './new-host/SunshineDualScreen.exe').Path
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SDS-final-installer-check
+          path: final-tools/Installer fixture with spaces/SDS-backups/**/rollback.json
