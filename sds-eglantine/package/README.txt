@@ -13,11 +13,14 @@ are D:\RetroBatLink\emulators\SDS-NX2-P1\user and SDS-NX2-P2\user.
 Put your game in D:\RetroBatLink\roms\switch2-eglantine. Both seats must
 use matching game versions.
 
-In RetroBat Link choose Switch 2 - Eglantine Link. The Windows release's
-stock SDL frontend joins an unlisted room on 127.0.0.1:24873. In Mario
-Kart World hold L and R and click the left stick at mode selection, then
+In RetroBat Link choose Switch 2 - Eglantine Link. The stock SDL frontend joins an unlisted room on 127.0.0.1:24873.
+The Windows release omits room hosting. The installer includes a local-only
+companion built from the Eglantine v1.2.1 room sources. In Mario
+Kart World hold the L/R bumpers and click the left stick at mode
+selection, then
 use LAN Play and create/join the race. The first full race is the test.
-Select+Start on P1 returns to RetroBat Link.
+The triggers map to Pro Controller ZL/ZR. Select+Start on P1 returns to
+RetroBat Link.
 
 For Virtual-On, F355, Aero Dancing F/i, Sega Tetris and Hell Gate filenames,
 the existing Flycast launcher applies direct Battle Cable peer addresses

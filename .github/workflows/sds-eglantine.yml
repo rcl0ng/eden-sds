@@ -79,10 +79,26 @@ jobs:
           key: sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-shutdown-${{ github.run_id }}
   verify-stock:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the pinned Windows download and start the private room
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-enet
+      - name: Build the Eglantine v1.2.1 localhost room companion
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          git -c core.longpaths=true clone --depth=1 --sparse --filter=blob:none --branch v1.2.1 https://github.com/Eglantine-Community/Eglantine.git nx2-upstream
+          git -C nx2-upstream sparse-checkout set src/network src/common src/web_service
+          mkdir -p room-build
+          g++ -std=c++20 -O2 -static -Isds-eglantine/room/compat -Inx2-upstream/src \
+            sds-eglantine/room/main.cpp nx2-upstream/src/network/{room,packet,verify_user}.cpp \
+            -o room-build/SDS-NX2-Room.exe -lenet -lws2_32 -lwinmm
+          objdump -p room-build/SDS-NX2-Room.exe | awk '/DLL Name:/ {print}'
+      - name: Verify the stock Windows download and open the localhost room
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -93,16 +109,9 @@ jobs:
           $probe = "$env:RUNNER_TEMP\nx2-input-probe"
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP\nx2-download\SDL3-3.4.22-win32-x64.zip" -DestinationPath $probe
           if (!(Test-Path -LiteralPath "$probe\SDL3.dll")) { throw 'The verified SDL3 controller probe DLL was not found.' }
-          New-Item -ItemType Directory -Path "$app\user" -Force | Out-Null
           $pi = [Diagnostics.ProcessStartInfo]::new()
-          $pi.WorkingDirectory = $app
-          $pi.FileName = "$app\eden-room.exe"
-          $prefix = ''
-          if (!(Test-Path -LiteralPath $pi.FileName)) {
-            $pi.FileName = "$app\eglantine.exe"
-            $prefix = '--room '
-          }
-          $pi.Arguments = $prefix + '--room-name SDS-NX2-Test --preferred-game "Mario Kart World" --bind-address 127.0.0.1 --port 24873 --max-members 2 --password CDut9woGm3'
+          $pi.FileName = (Resolve-Path 'room-build/SDS-NX2-Room.exe').Path
+          $pi.Arguments = [Guid]::NewGuid().ToString('N')
           $pi.UseShellExecute = $false
           $pi.CreateNoWindow = $true
           $pi.RedirectStandardInput = $true
@@ -110,22 +119,29 @@ jobs:
           try {
             $clock = [Diagnostics.Stopwatch]::StartNew()
             do {
-              if ($room.HasExited) {throw "Stock room process exited with $($room.ExitCode)."}
+              if ($room.HasExited) {throw "Room companion exited with $($room.ExitCode)."}
               $listeners = @(Get-NetUDPEndpoint -OwningProcess $room.Id -LocalPort 24873 -ErrorAction SilentlyContinue)
-              if ($listeners.Count) { break }
+              if ($listeners.Count) {break}
               Start-Sleep -Milliseconds 125
             } while ($clock.ElapsedMilliseconds -lt 10000)
             if (!$listeners.Count -or @($listeners | Where-Object LocalAddress -ne '127.0.0.1').Count) {
-              throw 'Stock room failed the localhost binding check.'
+              netstat -ano -p udp
+              throw 'The companion failed the localhost binding check.'
             }
-            Write-Host "Verified localhost room with $($pi.FileName)"
+            Write-Host 'Companion room verified on 127.0.0.1:24873'
           } finally {
             if (!$room.HasExited) {
-              try {$room.StandardInput.WriteLine('quit');$room.StandardInput.Flush()} catch {}
-              if (!$room.WaitForExit(2500)) {$room.Kill()}
+              $room.StandardInput.WriteLine('quit')
+              $room.StandardInput.Flush()
+              if (!$room.WaitForExit(3000)) {$room.Kill();throw 'Room companion shutdown timed out'}
             }
             $room.Dispose()
           }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sds-eglantine-room
+          path: room-build/SDS-NX2-Room.exe
+          if-no-files-found: error
       - name: Check Flycast patch against the existing SDS native launcher
         shell: powershell
         run: |
@@ -146,6 +162,10 @@ jobs:
         with:
           name: sds-eglantine-host
           path: stage
+      - uses: actions/download-artifact@v4
+        with:
+          name: sds-eglantine-room
+          path: stage
       - name: Package the Eglantine downloader and SDS update
         shell: powershell
         run: |
@@ -154,7 +174,8 @@ jobs:
           Copy-Item -LiteralPath sds-eglantine/package -Destination $folder -Recurse
           $payload = Join-Path $folder 'Payload'
           New-Item -ItemType Directory -Path $payload | Out-Null
-          Copy-Item -LiteralPath stage/SunshineDualScreen.exe -Destination $payload
+          Copy-Item -LiteralPath stage/SunshineDualScreen.exe,stage/SDS-NX2-Room.exe -Destination $payload
+          (Get-FileHash -LiteralPath "$payload\SDS-NX2-Room.exe").Hash | Set-Content -LiteralPath "$payload\RoomSHA256.txt" -Encoding ASCII
           Copy-Item -LiteralPath sds-arcade6/distribution/LICENSE -Destination $folder
           (Get-FileHash -LiteralPath "$payload\SunshineDualScreen.exe").Hash | Set-Content -LiteralPath "$payload\SHA256.txt" -Encoding ASCII
           $env:GITHUB_SHA | Set-Content -LiteralPath "$folder\Source-Commit.txt" -Encoding ASCII

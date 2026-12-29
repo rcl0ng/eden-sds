@@ -58,21 +58,16 @@ try {
     }
     $password = [Guid]::NewGuid().ToString('N')
     $roomInfo = [Diagnostics.ProcessStartInfo]::new()
-    $roomInfo.FileName = Join-Path $roomDir 'eden-room.exe'
-    $roomPrefix = ''
-    if (!(Test-Path -LiteralPath $roomInfo.FileName -PathType Leaf)) {
-        $roomInfo.FileName = Join-Path $roomDir 'eglantine.exe'
-        $roomPrefix = '--room '
-    }
+    $roomInfo.FileName = Join-Path $roomDir 'SDS-NX2-Room.exe'
     $roomInfo.WorkingDirectory = $roomDir
     $roomInfo.UseShellExecute = $false
     $roomInfo.CreateNoWindow = $true
     $roomInfo.RedirectStandardInput = $true
-    $roomInfo.Arguments = $roomPrefix + ('--room-name SDS-NX2 --preferred-game "Mario Kart World" --bind-address 127.0.0.1 --port {0} --max-members 2 --password {1}' -f $roomPort,$password)
+    $roomInfo.Arguments = $password
     $room = [Diagnostics.Process]::Start($roomInfo)
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($room.HasExited) {throw "The local room exited before listening ($($room.ExitCode)). Check eden-room.log."}
+        if ($room.HasExited) {throw "The local room exited before listening ($($room.ExitCode))."}
         $endpoints = @(Get-NetUDPEndpoint -LocalPort $roomPort -OwningProcess $room.Id -ErrorAction SilentlyContinue)
         if ($endpoints.Count) {
             if (@($endpoints | Where-Object LocalAddress -ne '127.0.0.1').Count) {throw 'The room did not bind exclusively to localhost.'}

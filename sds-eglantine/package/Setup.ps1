@@ -86,6 +86,8 @@ try {
     }
     $expected = (Get-Content -LiteralPath "$payload\SHA256.txt" -Raw).Trim()
     if ((Hash "$payload\SunshineDualScreen.exe") -ne $expected) {throw 'Host payload checksum mismatch.'}
+    $roomExpected = (Get-Content -LiteralPath "$payload\RoomSHA256.txt" -Raw).Trim()
+    if ((Hash "$payload\SDS-NX2-Room.exe") -ne $roomExpected) {throw 'Room companion checksum mismatch.'}
     foreach ($folder in $profiles) {
         if (Test-Path -LiteralPath $folder) {throw "Existing Eglantine profile at $folder. Preserve it before reinstalling."}
     }
@@ -116,6 +118,7 @@ try {
         $null = New-Item -Path (Join-Path $destination 'user') -ItemType Directory -Force
     }
 
+    Copy-Item -LiteralPath "$payload\SDS-NX2-Room.exe" -Destination "$stageDir\SDS-NX2-Room"
     $probe = "$stageDir\SDS-NX2-Room\InputProbe"
     $null = New-Item -Path $probe -ItemType Directory
     $sdlArchive = Join-Path (Split-Path $archive -Parent) 'SDL3-3.4.22-win32-x64.zip'
