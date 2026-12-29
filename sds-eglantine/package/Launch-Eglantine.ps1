@@ -50,13 +50,13 @@ try {
     }
     $env:SDL_XINPUT_ENABLED = '1'
     $env:SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS = '1'
-    foreach ($plan in $plans) {Initialize-EglantineInput $plan.Root $plan.User $plan.Seat}
+    $roomDir = "$root\emulators\SDS-NX2-Room"
+    foreach ($plan in $plans) {Initialize-EglantineInput "$roomDir\InputProbe" $plan.User $plan.Seat}
 
     if (Get-NetUDPEndpoint -LocalPort $roomPort -ErrorAction SilentlyContinue) {
         throw "UDP port $roomPort is already in use. Close the previous Eglantine room."
     }
     $password = [Guid]::NewGuid().ToString('N')
-    $roomDir = "$root\emulators\SDS-NX2-Room"
     $roomInfo = [Diagnostics.ProcessStartInfo]::new()
     $roomInfo.FileName = Join-Path $roomDir 'eden-room.exe'
     $roomPrefix = ''

@@ -110,12 +110,17 @@ try {
     $expanded = Join-Path $stageDir 'expanded'
     Expand-Archive -LiteralPath $archive -DestinationPath $expanded
     $program = & "$PSScriptRoot\Inspect-Eglantine.ps1" $expanded
-    if (!(Test-Path -LiteralPath (Join-Path $program 'SDL3.dll') -PathType Leaf)) {throw 'The pinned Eglantine release is missing SDL3.dll.'}
     foreach ($folder in $profiles) {
         $destination = Join-Path $stageDir (Split-Path $folder -Leaf)
         Copy-Item -LiteralPath $program -Destination $destination -Recurse
         $null = New-Item -Path (Join-Path $destination 'user') -ItemType Directory -Force
     }
+
+    $probe = "$stageDir\SDS-NX2-Room\InputProbe"
+    $null = New-Item -Path $probe -ItemType Directory
+    $sdlArchive = Join-Path (Split-Path $archive -Parent) 'SDL3-3.4.22-win32-x64.zip'
+    Expand-Archive -LiteralPath $sdlArchive -DestinationPath $probe
+    if (!(Test-Path -LiteralPath "$probe\SDL3.dll" -PathType Leaf)) {throw 'The controller probe DLL is missing.'}
 
     $doc.Save("$stageDir\es_systems.cfg")
     [IO.File]::WriteAllText("$stageDir\native.ps1",$patchedNative,[Text.UTF8Encoding]::new($true))

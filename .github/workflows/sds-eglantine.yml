@@ -90,7 +90,9 @@ jobs:
           $expanded = "$env:RUNNER_TEMP\nx2-test"
           Expand-Archive -LiteralPath $zip -DestinationPath $expanded
           $app = & sds-eglantine/package/Inspect-Eglantine.ps1 $expanded
-          if (!(Test-Path -LiteralPath "$app\SDL3.dll")) { throw 'The official build did not include SDL3.dll.' }
+          $probe = "$env:RUNNER_TEMP\nx2-input-probe"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\nx2-download\SDL3-3.4.22-win32-x64.zip" -DestinationPath $probe
+          if (!(Test-Path -LiteralPath "$probe\SDL3.dll")) { throw 'The verified SDL3 controller probe DLL was not found.' }
           New-Item -ItemType Directory -Path "$app\user" -Force | Out-Null
           $pi = [Diagnostics.ProcessStartInfo]::new()
           $pi.WorkingDirectory = $app

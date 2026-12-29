@@ -1,11 +1,11 @@
-function Initialize-EglantineInput([string]$ProgramDirectory,[string]$Profile,[int]$Seat) {
+function Initialize-EglantineInput([string]$ProbeDirectory,[string]$Profile,[int]$Seat) {
     $configDirectory = Join-Path $Profile 'config'
     $configPath = Join-Path $configDirectory 'sdl2-config.ini'
     if (Test-Path -LiteralPath $configPath -PathType Leaf) {return}
 
-    $dll = Join-Path $ProgramDirectory 'SDL3.dll'
+    $dll = Join-Path $ProbeDirectory 'SDL3.dll'
     if (!(Test-Path -LiteralPath $dll -PathType Leaf)) {
-        throw 'Automatic controller setup requires the SDL3.dll shipped with Eglantine.'
+        throw 'Automatic controller setup requires the SDL3.dll installed for the SDS controller probe.'
     }
     if (!('SDSEglantineSDL' -as [type])) {
         $literal = $dll.Replace('"','""')
