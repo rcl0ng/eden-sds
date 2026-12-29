@@ -160,6 +160,7 @@ def screens(s):
 def http(s):
     start=s.index("    bool revert_display_configuration {false};")
     s=s[:start]+s[start:].replace("    bool revert_display_configuration {false};\n","",1)
+    s=replace(s,"    revert_display_configuration = false;\n","")
     s=replace(s,"\n      if (revert_display_configuration) {\n        display_device::revert_configuration();\n      }\n","\n")
     start=s.index("    if (!sds::prepare()) {")
     stop=s.index("    auto launch_session",start)
