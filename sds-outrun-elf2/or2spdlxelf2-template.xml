@@ -1,0 +1,57 @@
+<?xml version='1.0' encoding='utf-8'?>
+<GameProfile>
+  <EmulationProfile>Outrun2SPXElf2</EmulationProfile>
+  <GameProfileRevision>8</GameProfileRevision>
+  <EmulatorType>ElfLdr2</EmulatorType>
+  <GamePath />
+  <ConfigValues>
+    <FieldInformation>
+      <FieldName>Input API</FieldName>
+      <FieldValue>DirectInput</FieldValue>
+      <CategoryName>General</CategoryName>
+    </FieldInformation>
+    <FieldInformation>
+      <FieldName>PcbRegion</FieldName>
+      <FieldValue>EXPORT</FieldValue>
+      <CategoryName>Network</CategoryName>
+    </FieldInformation>
+    <FieldInformation>
+      <FieldName>Ip</FieldName>
+      <FieldValue>192.168.1.2</FieldValue>
+      <CategoryName>Network</CategoryName>
+    </FieldInformation>
+    <FieldInformation>
+      <FieldName>DisplayMode</FieldName>
+      <FieldValue>Windowed</FieldValue>
+      <CategoryName>General</CategoryName>
+    </FieldInformation>
+    <FieldInformation>
+      <FieldName>Resolution Width</FieldName>
+      <FieldValue>800</FieldValue>
+      <CategoryName>General</CategoryName>
+    </FieldInformation>
+    <FieldInformation>
+      <FieldName>Resolution Height</FieldName>
+      <FieldValue>480</FieldValue>
+      <CategoryName>General</CategoryName>
+    </FieldInformation>
+  </ConfigValues>
+  <JoystickButtons>
+    <JoystickButtons>
+      <ButtonName>Test</ButtonName>
+      <InputMapping>Test</InputMapping>
+    </JoystickButtons>
+    <JoystickButtons>
+      <ButtonName>Service</ButtonName>
+      <InputMapping>Service1</InputMapping>
+    </JoystickButtons>
+    <JoystickButtons>
+      <ButtonName>Player 1 Wheel Axis</ButtonName>
+      <InputMapping>Analog0</InputMapping>
+    </JoystickButtons>
+    <JoystickButtons>
+      <ButtonName>Player 2 Wheel Axis</ButtonName>
+      <InputMapping>Analog8</InputMapping>
+    </JoystickButtons>
+  </JoystickButtons>
+</GameProfile>

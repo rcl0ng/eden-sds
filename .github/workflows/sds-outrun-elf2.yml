@@ -1,0 +1,16 @@
+name: SDS OutRun ElfLdr2 profile update
+on:
+  push:
+    branches: [sds-native-lan]
+    paths: ['sds-outrun-elf2/**', '.github/workflows/sds-outrun-elf2.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise migration and rollback with Windows PowerShell 5.1
+        shell: powershell
+        run: '& ./sds-outrun-elf2/Test-Update.ps1'
