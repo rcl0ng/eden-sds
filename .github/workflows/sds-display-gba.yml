@@ -4,6 +4,9 @@ on:
     branches: [sds-display-gba]
     paths: ['sds-display-gba/**', '.github/workflows/sds-display-gba.yml']
   workflow_dispatch:
+concurrency:
+  group: sds-display-gba-test
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
