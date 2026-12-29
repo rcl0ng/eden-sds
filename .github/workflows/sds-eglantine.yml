@@ -1,0 +1,164 @@
+name: SDS Eglantine and Battle Cable Windows test
+on:
+  push:
+    branches: [sds-loopback-shutdown]
+    paths: ['sds-eglantine/**', '.github/workflows/sds-eglantine.yml']
+  workflow_dispatch:
+concurrency:
+  group: sds-eglantine
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the Windows PowerShell installer and launch scripts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem sds-eglantine/package -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            unzip curl make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-opus mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-miniupnpc mingw-w64-ucrt-x86_64-nlohmann-json mingw-w64-ucrt-x86_64-libvpl
+            mingw-w64-ucrt-x86_64-amf-headers mingw-w64-ucrt-x86_64-directxmath
+      - uses: actions/cache/restore@v4
+        with:
+          path: sds-host-kit/build-src/source/cmake-build-link
+          key: sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-shutdown-${{ github.run_id }}
+          restore-keys: |
+            sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-
+      - name: Build the updated host from the verified SDS baseline
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("sds-arcade6/build-host.sh")
+          text=p.read_text()
+          hook="cp ../../../sds-arcade6/host/windows_input.cpp multi/src/platform/windows/input.cpp\n"
+          assert text.count(hook)==1
+          extra="""python ../../../sds-display-gba/prepare-host.py
+          python ../../../sds-shutdown/prepare-host.py
+          python ../../../sds-shutdown/prepare-video-stop.py
+          python ../../../sds-combined/prepare-retirement.py
+          python ../../../quit-app/prepare-host.py
+          python ../../../sds-eglantine/prepare-host.py
+          for name in sds_tray main video stream nvhttp sds rtsp platform_windows_display_base; do rm -f "cmake-build-link/multi_src_${name}.cpp.o"*; done
+          """
+          p.write_text(text.replace(hook,hook+extra))
+          PY
+          bash sds-arcade6/build-host.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sds-eglantine-host
+          path: sds-host-kit/payload/SunshineDualScreen.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sds-eglantine-host-logs
+          path: sds-host-kit/build-src/source/cmake-build-link/*.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: sds-host-kit/build-src/source/cmake-build-link
+          key: sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-shutdown-${{ github.run_id }}
+  verify-stock:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the pinned Windows download and start the private room
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = & sds-eglantine/package/Download-Eglantine.ps1 -DownloadDirectory "$env:RUNNER_TEMP\nx2-download"
+          $expanded = "$env:RUNNER_TEMP\nx2-test"
+          Expand-Archive -LiteralPath $zip -DestinationPath $expanded
+          $app = & sds-eglantine/package/Inspect-Eglantine.ps1 $expanded
+          if (!(Test-Path -LiteralPath "$app\SDL3.dll")) { throw 'The official build did not include SDL3.dll.' }
+          New-Item -ItemType Directory -Path "$app\user" -Force | Out-Null
+          $pi = [Diagnostics.ProcessStartInfo]::new()
+          $pi.WorkingDirectory = $app
+          $pi.FileName = "$app\eden-room.exe"
+          $prefix = ''
+          if (!(Test-Path -LiteralPath $pi.FileName)) {
+            $pi.FileName = "$app\eglantine.exe"
+            $prefix = '--room '
+          }
+          $pi.Arguments = $prefix + '--room-name SDS-NX2-Test --preferred-game "Mario Kart World" --bind-address 127.0.0.1 --port 24873 --max-members 2 --password CDut9woGm3'
+          $pi.UseShellExecute = $false
+          $pi.CreateNoWindow = $true
+          $pi.RedirectStandardInput = $true
+          $room = [Diagnostics.Process]::Start($pi)
+          try {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            do {
+              if ($room.HasExited) {throw "Stock room process exited with $($room.ExitCode)."}
+              $listeners = @(Get-NetUDPEndpoint -OwningProcess $room.Id -LocalPort 24873 -ErrorAction SilentlyContinue)
+              if ($listeners.Count) { break }
+              Start-Sleep -Milliseconds 125
+            } while ($clock.ElapsedMilliseconds -lt 10000)
+            if (!$listeners.Count -or @($listeners | Where-Object LocalAddress -ne '127.0.0.1').Count) {
+              throw 'Stock room failed the localhost binding check.'
+            }
+            Write-Host "Verified localhost room with $($pi.FileName)"
+          } finally {
+            if (!$room.HasExited) {
+              try {$room.StandardInput.WriteLine('quit');$room.StandardInput.Flush()} catch {}
+              if (!$room.WaitForExit(2500)) {$room.Kill()}
+            }
+            $room.Dispose()
+          }
+      - name: Check Flycast patch against the existing SDS native launcher
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . sds-eglantine/package/Flycast-BattleCable.ps1
+          $old = Get-Content -LiteralPath sds-arcade6/distribution/Payload/Native-Scripts/Launch-TeknoParrot-Native.ps1 -Raw
+          $new = Add-FlycastBattleCable $old
+          $tokens=$null
+          $errors=$null
+          [void][Management.Automation.Language.Parser]::ParseInput($new,[ref]$tokens,[ref]$errors)
+          if($errors.Count -or !$new.Contains('network:BattleCable=yes')) {throw "Flycast patch failed validation: $errors"}
+  package:
+    needs: [host, verify-stock]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sds-eglantine-host
+          path: stage
+      - name: Package the Eglantine downloader and SDS update
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'SDS-Eglantine-BattleCable-Test'
+          Copy-Item -LiteralPath sds-eglantine/package -Destination $folder -Recurse
+          $payload = Join-Path $folder 'Payload'
+          New-Item -ItemType Directory -Path $payload | Out-Null
+          Copy-Item -LiteralPath stage/SunshineDualScreen.exe -Destination $payload
+          Copy-Item -LiteralPath sds-arcade6/distribution/LICENSE -Destination $folder
+          (Get-FileHash -LiteralPath "$payload\SunshineDualScreen.exe").Hash | Set-Content -LiteralPath "$payload\SHA256.txt" -Encoding ASCII
+          $env:GITHUB_SHA | Set-Content -LiteralPath "$folder\Source-Commit.txt" -Encoding ASCII
+          Compress-Archive -LiteralPath $folder -DestinationPath (Join-Path $env:RUNNER_TEMP 'SDS-Eglantine-BattleCable-Test-Windows-x64.zip')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDS-Eglantine-BattleCable-Test-Windows-x64
+          path: ${{ runner.temp }}/SDS-Eglantine-BattleCable-Test-Windows-x64.zip
+          if-no-files-found: error
