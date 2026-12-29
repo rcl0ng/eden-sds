@@ -91,3 +91,8 @@ jobs:
         with:
           name: SDS-Display-GBA-build-logs
           path: sds-host-kit/build-src/source/cmake-build-link/*.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: sds-host-kit/build-src/source/cmake-build-link
+          key: sds-native-objects-v1-${{ runner.os }}-${{ hashFiles('sds-host-kit/source.sha256') }}-display-${{ github.run_id }}
