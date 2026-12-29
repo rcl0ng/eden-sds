@@ -5,7 +5,7 @@ on:
     paths: ['sds-display-gba/**', '.github/workflows/sds-display-gba.yml']
   workflow_dispatch:
 concurrency:
-  group: sds-display-gba-test
+  group: sds-display-gba-test-${{ github.sha }}
   cancel-in-progress: true
 permissions:
   contents: read
