@@ -12,6 +12,7 @@ if ($entry.Count -ne 1 -or !$entry[0].sourceGamePath -or !(Test-Path -LiteralPat
 }
 $changes = New-Object 'Collections.Generic.List[object]'
 $report = New-Object 'Collections.Generic.List[string]'
+[void]$report.Add('SDS arcade service bindings. L3 = Test, R3 = primary Service. Only missing actions, skipped profiles and overlaps appear below.')
 $aliasMarker = '# SDS-OUTRUN-ELF2-PROFILE'
 $launcherRelative = 'SunshineDualScreen\Native-Scripts\Launch-TeknoParrot-Native.ps1'
 $launcher = [IO.File]::ReadAllText((Join-Path $Root $launcherRelative))
