@@ -90,6 +90,7 @@ try {
         if(!(Test-Path -LiteralPath $ini -PathType Leaf)){
             $seatIni="$stage\vbam-$seat.ini"
             $joy='Joy'+$seat
+            $configDirectory=$dir.Replace('\','/')
             $iniText=@"
 [GBA]
 LinkAuto=1
@@ -98,8 +99,8 @@ LinkProto=1
 LinkFast=0
 LinkTimeout=2000
 [General]
-BatteryDir=$dir\saves
-StateDir=$dir\states
+BatteryDir=$configDirectory/saves
+StateDir=$configDirectory/states
 [preferences]
 LinkNumPlayers=2
 pauseWhenInactive=0
