@@ -58,10 +58,15 @@ foreach ($seat in 1,2) {
     }
 
     $newPath = Join-Path $userProfiles 'or2spdlxelf2.xml'
+    $doc = $null
     if (Test-Path -LiteralPath $newPath -PathType Leaf) {
-        $doc = Read-Profile $newPath
-        if ($doc.GameProfile.EmulationProfile -ne 'Outrun2SPXElf2') { throw "Unexpected existing OutRun profile: $newPath" }
-    } else {
+        $existing = Read-Profile $newPath
+        if ($existing.GameProfile.EmulationProfile -ne 'Outrun2SPXElf2') { throw "Unexpected existing OutRun profile: $newPath" }
+        $axis = $existing.SelectSingleNode('//JoystickButtons[InputMapping="Analog0"]/XInputButton')
+        $api = $existing.SelectSingleNode('//FieldInformation[FieldName="Input API"]/FieldValue')
+        if ($axis -and $api -and $api.InnerText -eq 'XInput') { $doc = $existing }
+    }
+    if (!$doc) {
         $doc = Convert-OutRunProfile $template (Read-Profile $oldProfile) $seat
         Set-ChildText $doc.DocumentElement 'GamePath' ([string]$entry[0].sourceGamePath)
     }

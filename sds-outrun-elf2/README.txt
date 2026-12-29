@@ -15,7 +15,8 @@ The upgrade carries compatible settings and first-seat driving bindings from
 each old OutRun profile. Both SDS seats use logical XInput slot 0 internally.
 Cabinet IPs are P1 127.0.0.2 and P2 127.0.0.3. This preserves the same-PC
 networking scheme. Topology and actual linked play need an in-game test.
-Existing ElfLdr2 user profiles retain their existing game settings.
+Configured ElfLdr2 XInput profiles keep their existing game settings. Blank
+ElfLdr2 profiles are filled from the corresponding old SDS profile.
 
 L3 maps to Test and R3 to the primary Service action where those controls
 exist on the SDS XInput profiles. The updater reports missing actions and

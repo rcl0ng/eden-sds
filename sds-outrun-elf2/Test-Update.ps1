@@ -33,6 +33,11 @@ try {
         $regularPath = "$folder\UserProfiles\other.xml"
         $old.Save($oldPath)
         $old.Save($regularPath)
+        if ($seat -eq 2) {
+            $blank = "$folder\UserProfiles\or2spdlxelf2.xml"
+            Copy-Item $template $blank
+            $originals[$blank] = (Get-FileHash $blank).Hash
+        }
         foreach ($path in $oldPath,$regularPath) { $originals[$path] = (Get-FileHash $path).Hash }
     }
     & "$package\Setup.ps1" -Root $root
@@ -56,7 +61,7 @@ try {
     foreach ($path in $originals.Keys) {
         if ((Get-FileHash $path).Hash -ne $originals[$path]) { throw "Rollback mismatch: $path" }
     }
-    if (Get-ChildItem "$root\emulators" -Filter or2spdlxelf2.xml -File -Recurse | Where-Object DirectoryName -like '*UserProfiles') { throw 'Rollback left new profiles behind' }
+    if (Test-Path "$root\emulators\SDS-TEKNOPARROT-P1\UserProfiles\or2spdlxelf2.xml") { throw 'Rollback left the new P1 profile behind' }
     Write-Host 'PASS: ElfLdr2 migration, two cabinet IPs, wheel and service controls, stable game storage ID, byte-exact rollback.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
