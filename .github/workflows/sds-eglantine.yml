@@ -86,7 +86,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-enet
+          install: git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-enet mingw-w64-ucrt-x86_64-fmt
       - name: Build the Eglantine v1.2.1 localhost room companion
         shell: msys2 {0}
         run: |
@@ -94,7 +94,7 @@ jobs:
           git -c core.longpaths=true clone --depth=1 --sparse --filter=blob:none --branch v1.2.1 https://github.com/Eglantine-Community/Eglantine.git nx2-upstream
           git -C nx2-upstream sparse-checkout set src/network src/common src/web_service
           mkdir -p room-build
-          g++ -std=c++20 -O2 -static -Isds-eglantine/room/compat -Inx2-upstream/src \
+          g++ -std=c++20 -O2 -static -DFMT_HEADER_ONLY -Isds-eglantine/room/compat -Inx2-upstream/src \
             sds-eglantine/room/main.cpp nx2-upstream/src/network/{room,packet,verify_user}.cpp \
             -o room-build/SDS-NX2-Room.exe -lenet -lws2_32 -lwinmm
           objdump -p room-build/SDS-NX2-Room.exe | awk '/DLL Name:/ {print}'
