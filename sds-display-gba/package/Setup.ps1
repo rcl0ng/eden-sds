@@ -30,7 +30,8 @@ try {
         $last=Get-ChildItem -LiteralPath $backupRoot -Directory -Filter 'DisplayGBA-*' |
             Sort-Object Name -Descending | Where-Object { Test-Path -LiteralPath "$($_.FullName)\applied.json" } | Select-Object -First 1
         if(!$last){throw 'No installed Display/GBA update was found.'}
-        $entries=Get-Content -LiteralPath "$($last.FullName)\applied.json" -Raw | ConvertFrom-Json
+        $entries=@(Get-Content -LiteralPath "$($last.FullName)\applied.json" -Raw | ConvertFrom-Json |
+            Where-Object { $_.path -notmatch '(?i)\\SDS-GBA-P[12]\\vbam\.ini$' })
         foreach($entry in $entries){
             Require $entry.path
             if((Get-FileHash -LiteralPath $entry.path).Hash -ne $entry.installed){throw "File changed since installation: $($entry.path). Backup: $($last.FullName)"}
