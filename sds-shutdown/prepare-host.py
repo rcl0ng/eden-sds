@@ -187,17 +187,15 @@ def rtsp(s):
     start=s.index('    void clear(bool all = true) {')
     stop=s.index('    /**\n     * @brief Removes',start)
     s=s[:start]+'''    void clear(bool all = true) {
-      reap(all,[all](const auto& slot){return all||stream::session::state(slot)==stream::session::state_e::STOPPING;});
+      reap([all](auto& slot){return all||stream::session::state(slot)==stream::session::state_e::STOPPING;});
     }
 
     void clear_by_cert(std::string_view cert) {
-      reap(true,[cert](const auto& slot){return stream::session::client_cert(slot)==cert;});
+      reap([cert](auto& slot){return stream::session::client_cert(slot)==cert;});
     }
 
-    template<class Match> void reap(bool wait,Match match) {
-      std::unique_lock admission{reaping,std::defer_lock};
-      if(wait)admission.lock();
-      else if(!admission.try_lock())return;
+    template<class Match> void reap(Match match) {
+      std::lock_guard admission{reaping};
       std::vector<std::shared_ptr<stream::session_t>> retiring;
       {
         auto lg=_session_slots.lock();
