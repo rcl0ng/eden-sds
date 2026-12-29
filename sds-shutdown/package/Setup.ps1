@@ -5,6 +5,7 @@ $base="$root\SunshineDualScreen"
 $backupRoot="$root\SDS-backups"
 $payload="$PSScriptRoot\Payload"
 $originalHost='DCFB7D57547E3533CDE964BA21F48652AE09E7840A7FDECCFA3F4EFDFFCFE5FA'
+$shutdownTest1='92BED6E234DEF422DCAB1C7A3F8EE3E6A2A7AF0E1C7C1FA1D044F14A91DA0BF5'
 function Assert-Closed {
     $running=@(Get-Process SunshineDualScreen,retrobat,emulationstation,visualboyadvance-m -ErrorAction SilentlyContinue |
         Where-Object {$_.Path -and $_.Path.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase)})
@@ -36,12 +37,12 @@ try{
     $incoming=(Get-Content -LiteralPath "$payload\SHA256.txt" -Raw).Trim()
     if((Hash "$payload\SunshineDualScreen.exe") -ne $incoming){throw 'Incoming host checksum mismatch.'}
     $old=Hash "$base\SunshineDualScreen.exe"
-    if($old -notin $originalHost,$incoming){throw "This update expects Display/GBA Test 1. Installed host SHA256 $old."}
+    if($old -notin $originalHost,$shutdownTest1,$incoming){throw "This update expects Display/GBA Test 1 or Shutdown Test 1. Installed host SHA256 $old."}
     if(!(Test-Path -LiteralPath "$base\LinkSession.ps1" -PathType Leaf)){throw 'The installed LinkSession.ps1 is missing.'}
     if($Preflight){Write-Host 'Host baseline and replacement checks passed.';exit 0}
     Assert-Closed
     if($old -eq $incoming -and (Hash "$base\LinkSession.ps1") -eq (Hash "$PSScriptRoot\LinkSession.ps1")){
-        Write-Host 'Shutdown Test 1 is already installed.';exit 0
+        Write-Host 'Shutdown Test 2 is already installed.';exit 0
     }
     $backup=Join-Path $backupRoot ('Shutdown-'+(Get-Date -Format yyyyMMdd-HHmmss-fff)+'-'+[guid]::NewGuid().ToString('N').Substring(0,6))
     [void][IO.Directory]::CreateDirectory($backup)
@@ -59,5 +60,5 @@ try{
         }
         ConvertTo-Json -InputObject $entries | Set-Content -LiteralPath "$backup\installed.json" -Encoding UTF8
     }catch{Restore $entries $backup;throw}
-    Write-Host "Installed Shutdown Test 1. Rollback files in $backup"
+    Write-Host "Installed Shutdown Test 2. Rollback files in $backup"
 }catch{Write-Host $_.Exception.Message -ForegroundColor Red;exit 1}

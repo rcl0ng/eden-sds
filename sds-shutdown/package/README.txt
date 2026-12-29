@@ -1,6 +1,6 @@
-Sunshine Dual Screen / Shutdown Test 1 / Windows x64
+Sunshine Dual Screen / Shutdown Test 2 / Windows x64
 
-Update for SDS Display/GBA Test 1. Close SDS and RetroBat Link, then run
+Update for SDS Display/GBA Test 1 or Shutdown Test 1. Close SDS and RetroBat Link, then run
 Install.bat. Use Install.bat -Preflight to verify the baseline first or
 Rollback.bat to restore the two updated files.
 
@@ -9,13 +9,14 @@ the emulator session. The tray Exit and Restart actions use the same
 owned-emulator close stage. The host requests a normal emulator exit and
 gives the pair a short shared grace period. A process that stalls can be
 terminated after the deadline, so save progress before testing.
-Live Logs label the game-close stages and the video/audio/control waits.
+Live Logs label game, encoder and display capture shutdown. Test 2 makes the
+display worker stop cooperatively and release its active DXGI frame before exit.
 
 The host also keeps the RetroBat launch artwork behind the P1 game after a
 monitor wake. LinkSession starts RetroBat windowed on the P1 display when
 Windows identifies that display, using the requested display's dimensions.
 
-Test in VBA-M and PPSSPP with a game open:
+Test in GB Tetris with both players in game:
 - Back out of Moonlight and Resume. Both games and seat assignments survive.
 - Quit App. Both game processes and SDS virtual monitors close.
 - Tray Exit and Tray Restart. Wait for shutdown and, for Restart, a fresh host.

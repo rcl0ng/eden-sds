@@ -53,7 +53,8 @@ jobs:
           assert text.count(hook)==1
           extra="""python ../../../sds-display-gba/prepare-host.py
           python ../../../sds-shutdown/prepare-host.py
-          for name in sds_tray main video rtsp; do rm -f "cmake-build-link/multi_src_${name}.cpp.o"*; done
+          python ../../../sds-shutdown/prepare-video-stop.py
+          for name in sds_tray main video stream nvhttp sds rtsp platform_windows_display_base; do rm -f "cmake-build-link/multi_src_${name}.cpp.o"*; done
           """
           p.write_text(text.replace(hook,hook+extra))
           PY
@@ -62,7 +63,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = Join-Path $env:RUNNER_TEMP 'SDS-Shutdown-Test1'
+          $output = Join-Path $env:RUNNER_TEMP 'SDS-Shutdown-Test2'
           Copy-Item -LiteralPath sds-shutdown/package -Destination $output -Recurse
           $payload = Join-Path $output 'Payload'
           New-Item -ItemType Directory -Path $payload | Out-Null
@@ -70,11 +71,11 @@ jobs:
           Copy-Item -LiteralPath sds-arcade6/distribution/LICENSE -Destination $output
           (Get-FileHash -LiteralPath "$payload\SunshineDualScreen.exe").Hash | Set-Content -LiteralPath "$payload\SHA256.txt" -Encoding ASCII
           $env:GITHUB_SHA | Set-Content -LiteralPath "$output\Source-Commit.txt" -Encoding ASCII
-          Compress-Archive -LiteralPath $output -DestinationPath (Join-Path $env:RUNNER_TEMP 'SDS-Shutdown-Test1-Windows-x64.zip')
+          Compress-Archive -LiteralPath $output -DestinationPath (Join-Path $env:RUNNER_TEMP 'SDS-Shutdown-Test2-Windows-x64.zip')
       - uses: actions/upload-artifact@v4
         with:
-          name: SDS-Shutdown-Test1-Windows-x64
-          path: ${{ runner.temp }}/SDS-Shutdown-Test1-Windows-x64.zip
+          name: SDS-Shutdown-Test2-Windows-x64
+          path: ${{ runner.temp }}/SDS-Shutdown-Test2-Windows-x64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
