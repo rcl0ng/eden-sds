@@ -74,7 +74,7 @@ $readyPath = Join-Path $traceFolder 'p1.ready'
 '@
     $text = Set-LauncherFragment '        $runner = [Diagnostics.Process]::Start($info)' @'
         if ($sdsTuning.PipelineWorkers) {
-            $info.EnvironmentVariables['EDEN_NX2_PIPELINE_WORKERS'] = '4'
+            $info.EnvironmentVariables['SDS_CAP_PIPELINE_BUILDERS'] = '1'
         }
         if ($sdsTuning.BackgroundShaders) {
             $info.EnvironmentVariables['SDS_BACKGROUND_SHADER_MUTEX'] = "Local\SDS-Eglantine-$runId-Background"
