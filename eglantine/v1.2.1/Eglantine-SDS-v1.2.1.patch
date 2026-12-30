@@ -93,7 +93,7 @@ new file mode 100644
 index 0000000..26f8e2f
 --- /dev/null
 +++ b/src/video_core/renderer_vulkan/present/sds_test_hud.h
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,102 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +
@@ -103,6 +103,7 @@ index 0000000..26f8e2f
 +#include <chrono>
 +#include <cstdint>
 +#include <cstdio>
++#include "common/sds_session.h"
 +#include <optional>
 +#include <string_view>
 +
@@ -157,7 +158,9 @@ index 0000000..26f8e2f
 +    }
 +
 +    void Presented() {
-+        ++accepted;
++        if (++accepted == 120) {
++            Common::Sds::MarkReady();
++        }
 +    }
 +
 +    [[nodiscard]] std::string_view Label() const {
@@ -463,3 +466,454 @@ index 0f8219c..10d00de 100644
  
      std::size_t image_count{};
      std::vector<VkImage> images;
+diff --git a/src/common/sds_background_shaders.h b/src/common/sds_background_shaders.h
+new file mode 100644
+index 0000000..f54f2fb
+--- /dev/null
++++ b/src/common/sds_background_shaders.h
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <atomic>
++#include <cstdlib>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++namespace Common::Sds {
++
++class BackgroundPermit {
++public:
++    explicit BackgroundPermit(const std::atomic_bool& stop) {
++#ifdef _WIN32
++        const char* const name = std::getenv("SDS_BACKGROUND_SHADER_MUTEX");
++        if (name && *name) {
++            mutex = CreateMutexA(nullptr, FALSE, name);
++            if (!mutex) {
++                return;
++            }
++            while (!stop.load(std::memory_order_relaxed)) {
++                const DWORD result = WaitForSingleObject(mutex, 25);
++                if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
++                    held = true;
++                    break;
++                }
++                if (result != WAIT_TIMEOUT) {
++                    break;
++                }
++            }
++        }
++#endif
++        active = !stop.load(std::memory_order_relaxed);
++#ifdef _WIN32
++        if (mutex && !held) {
++            active = false;
++        }
++#endif
++    }
++
++    BackgroundPermit(const BackgroundPermit&) = delete;
++    BackgroundPermit& operator=(const BackgroundPermit&) = delete;
++    ~BackgroundPermit() {
++#ifdef _WIN32
++        if (held) {
++            ReleaseMutex(mutex);
++        }
++        if (mutex) {
++            CloseHandle(mutex);
++        }
++#endif
++    }
++
++    explicit operator bool() const {
++        return active;
++    }
++
++private:
++    bool active{};
++#ifdef _WIN32
++    HANDLE mutex{};
++    bool held{};
++#endif
++};
++
++}
+diff --git a/src/common/sds_session.h b/src/common/sds_session.h
+new file mode 100644
+index 0000000..48816b4
+--- /dev/null
++++ b/src/common/sds_session.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++
++namespace Common::Sds {
++
++template <int Event>
++void Trace(const char* name, std::size_t bytes = 0, int source = 0, int destination = 0,
++           int status = 0) {
++    static const char* const trace_path = std::getenv("SDS_ROOM_TRACE");
++    if (!trace_path || !*trace_path) {
++        return;
++    }
++    static std::atomic_uint printed{};
++    if (printed.fetch_add(1, std::memory_order_relaxed) >= 64) {
++        return;
++    }
++    static std::mutex lock;
++    std::scoped_lock guard{lock};
++    if (auto* file = std::fopen(trace_path, "a")) {
++        const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::system_clock::now().time_since_epoch()).count();
++        std::fprintf(file, "%lld %s bytes=%zu from=%d to=%d status=%d\n",
++                     static_cast<long long>(epoch), name, bytes, source, destination, status);
++        std::fclose(file);
++    }
++}
++
++inline void MarkReady() {
++    if (const char* path = std::getenv("SDS_FIRST_FRAME_FILE"); path && *path) {
++        std::ofstream file{std::filesystem::u8path(path)};
++        file << "present\n";
++    }
++}
++
++}
+diff --git a/src/core/internal_network/socket_proxy.cpp b/src/core/internal_network/socket_proxy.cpp
+index 42fd304..fcf3f69 100644
+--- a/src/core/internal_network/socket_proxy.cpp
++++ b/src/core/internal_network/socket_proxy.cpp
+@@ -18,6 +18,7 @@
+ #include "core/internal_network/network_interface.h"
+ #include "core/internal_network/socket_proxy.h"
+ #include "network/network.h"
++#include "common/sds_session.h"
+ 
+ #ifdef __unix__
+ #include <sys/socket.h>
+@@ -95,8 +96,12 @@ void ProxySocket::HandleProxyPacket(const ProxyPacket& packet) {
+     {
+         std::lock_guard guard(packets_mutex);
+         if (!MatchesPacket(packet)) {
++            Common::Sds::Trace<30>("socket-filtered", packet.data.size(),
++                                   packet.local_endpoint.portno, packet.remote_endpoint.portno);
+             return;
+         }
++        Common::Sds::Trace<31>("socket-queued", packet.data.size(), packet.local_endpoint.portno,
++                               packet.remote_endpoint.portno);
+         received_packets.push(packet);
+     }
+     packets_cv.notify_all();
+@@ -242,6 +247,8 @@ std::pair<s32, Errno> ProxySocket::ReceivePacket(int flags, std::span<u8> messag
+         addr->portno = packet.local_endpoint.portno;
+     }
+ 
++    Common::Sds::Trace<32>("socket-read", packet.data.size(), packet.local_endpoint.portno,
++                           packet.remote_endpoint.portno);
+     const std::span<const u8> unread = std::span{packet.data}.subspan(front_read_offset);
+     const std::size_t read_bytes = (std::min)(unread.size(), max_length);
+     std::memcpy(message.data(), unread.data(), read_bytes);
+@@ -284,10 +291,14 @@ bool ProxySocket::SendPacket(ProxyPacket& packet) {
+         if (Network::GetRoomIPv4Address()) {
+             packet.data = Common::Compression::CompressDataZSTDDefault(packet.data.data(),
+                                                                        packet.data.size());
++            Common::Sds::Trace<33>("socket-send", packet.data.size(), packet.local_endpoint.portno,
++                                   packet.remote_endpoint.portno);
+             room_member->SendProxyPacket(packet);
+             return true;
+         }
+     }
++    Common::Sds::Trace<34>("socket-send-no-room", packet.data.size(),
++                           packet.local_endpoint.portno, packet.remote_endpoint.portno);
+     return false;
+ }
+ 
+diff --git a/src/network/room.cpp b/src/network/room.cpp
+index ff4d630..074dc60 100644
+--- a/src/network/room.cpp
++++ b/src/network/room.cpp
+@@ -14,6 +14,7 @@
+ #include <thread>
+ #include "common/polyfill_thread.h"
+ #include "common/logging.h"
++#include "common/sds_session.h"
+ #include "enet/enet.h"
+ #include "network/packet.h"
+ #include "network/room.h"
+@@ -263,6 +264,7 @@ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
+     {
+         std::lock_guard lock(member_mutex);
+         members.push_back(std::move(member));
++        Common::Sds::Trace<2>("member-register", 0, 0, preferred_fake_ip[3]);
+     }
+ 
+     BroadcastRoomInformation();
+@@ -702,13 +704,21 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
+                                                  ENET_PACKET_FLAG_RELIABLE);
+ 
+     const auto& destination_address = remote_ip;
++    Common::Sds::Trace<10>("proxy-in", event->packet->dataLength, 0,
++                                    remote_ip[3], broadcast);
++    if (!enet_packet) {
++        Common::Sds::Trace<11>("proxy-allocation-failed");
++        return;
++    }
+     if (broadcast) {
+         std::lock_guard lock(member_mutex);
+         bool sent_packet = false;
+         for (const auto& member : members) {
+             if (member.peer != event->peer) {
+-                sent_packet = true;
+-                enet_peer_send(member.peer, 0, enet_packet);
++                const int sent = enet_peer_send(member.peer, 0, enet_packet);
++                sent_packet |= sent == 0;
++                Common::Sds::Trace<12>("proxy-broadcast", event->packet->dataLength,
++                                        0, member.fake_ip[3], sent);
+             }
+         }
+ 
+@@ -722,8 +732,15 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
+                                        return member_entry.fake_ip == destination_address;
+                                    });
+         if (member != members.end()) {
+-            enet_peer_send(member->peer, 0, enet_packet);
++            const int sent = enet_peer_send(member->peer, 0, enet_packet);
++            Common::Sds::Trace<13>("proxy-unicast", event->packet->dataLength,
++                                   0, member->fake_ip[3], sent);
++            if (sent < 0) {
++                enet_packet_destroy(enet_packet);
++            }
+         } else {
++            Common::Sds::Trace<14>("proxy-unknown-destination", event->packet->dataLength,
++                                   0, remote_ip[3]);
+             LOG_ERROR(Network,
+                       "Attempting to send to unknown IP address: "
+                       "{}.{}.{}.{}",
+@@ -756,13 +773,21 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
+                                                  ENET_PACKET_FLAG_RELIABLE);
+ 
+     const auto& destination_address = remote_ip;
++    Common::Sds::Trace<20>("ldn-in", event->packet->dataLength, 0,
++                                    remote_ip[3], broadcast);
++    if (!enet_packet) {
++        Common::Sds::Trace<21>("ldn-allocation-failed");
++        return;
++    }
+     if (broadcast) {
+         std::lock_guard lock(member_mutex);
+         bool sent_packet = false;
+         for (const auto& member : members) {
+             if (member.peer != event->peer) {
+-                sent_packet = true;
+-                enet_peer_send(member.peer, 0, enet_packet);
++                const int sent = enet_peer_send(member.peer, 0, enet_packet);
++                sent_packet |= sent == 0;
++                Common::Sds::Trace<22>("ldn-broadcast", event->packet->dataLength,
++                                        0, member.fake_ip[3], sent);
+             }
+         }
+ 
+@@ -776,8 +801,15 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
+                                        return member_entry.fake_ip == destination_address;
+                                    });
+         if (member != members.end()) {
+-            enet_peer_send(member->peer, 0, enet_packet);
++            const int sent = enet_peer_send(member->peer, 0, enet_packet);
++            Common::Sds::Trace<23>("ldn-unicast", event->packet->dataLength,
++                                   0, member->fake_ip[3], sent);
++            if (sent < 0) {
++                enet_packet_destroy(enet_packet);
++            }
+         } else {
++            Common::Sds::Trace<24>("ldn-unknown-destination", event->packet->dataLength,
++                                   0, remote_ip[3]);
+             LOG_ERROR(Network,
+                       "Attempting to send to unknown IP address: "
+                       "{}.{}.{}.{}",
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_pipeline_warmup.cpp b/src/video_core/renderer_vulkan/nvn/nvn_pipeline_warmup.cpp
+index f6b4592..4bdba1a 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_pipeline_warmup.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_pipeline_warmup.cpp
+@@ -14,6 +14,7 @@
+ #include <vector>
+ 
+ #include "common/loading_signal.h"
++#include "common/sds_background_shaders.h"
+ #include "common/logging.h"
+ #include "common/scope_exit.h"
+ #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
+@@ -567,6 +568,10 @@ void PipelineCache::Impl::CompileLibraryPrograms(size_t index) {
+         if (first) {
+             LogDriverCacheSize("started");
+         }
++        const Common::Sds::BackgroundPermit permit{stopping};
++        if (!permit) {
++            return;
++        }
+         try {
+             CompileLibraryProgram(program);
+         } catch (const std::exception& e) {
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index d01c584..7a63496 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -42,6 +42,7 @@
+ #include "common/literals.h"
+ #include "common/memory_detect.h"
+ #include "common/scope_exit.h"
++#include "common/sds_background_shaders.h"
+ #include "common/thread_worker.h"
+ #include "core/core.h"
+ #include "core/det_mode.h"
+@@ -934,6 +935,48 @@ bool IsOwnPipelineCache(const std::filesystem::path& path, u32 version) {
+            magic == Magic && file_version == version;
+ }
+ 
++void SyncSdsCacheSeed(const Device& device, const std::filesystem::path& cache, bool publish) {
++    const auto* seed_root = std::getenv("SDS_PIPELINE_CACHE_SEED");
++    if (!seed_root || !*seed_root || cache.empty()) {
++        return;
++    }
++    const auto shader_dir = Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir);
++    const auto relative_cache = cache.lexically_relative(shader_dir);
++    if (relative_cache.empty() || *relative_cache.begin() == "..") {
++        return;
++    }
++    const auto seed = std::filesystem::u8path(seed_root) /
++                      fmt::format("mythos-{}-{}-{}", CACHE_VERSION, device.GetDeviceID(),
++                                  device.GetDriverVersion()) /
++                      relative_cache;
++    const auto& from = publish ? cache : seed;
++    const auto& to = publish ? seed : cache;
++    std::error_code error;
++    if (std::filesystem::exists(to, error) || !IsOwnPipelineCache(from, CACHE_VERSION)) {
++        return;
++    }
++    if (publish) {
++        std::filesystem::create_directories(to.parent_path(), error);
++        const auto* seat = std::getenv("SDS_NATIVE_SEAT");
++        auto pending = to;
++        pending += seat && seat[0] == '2' ? ".p2.pending" : ".p1.pending";
++        if (!std::filesystem::copy_file(from, pending,
++                                        std::filesystem::copy_options::overwrite_existing,
++                                        error)) {
++            return;
++        }
++        std::filesystem::rename(pending, to, error);
++        if (error) {
++            std::filesystem::remove(pending, error);
++            return;
++        }
++    } else if (!std::filesystem::copy_file(from, to, error)) {
++        return;
++    }
++    LOG_INFO(Render_Vulkan, "SDS shader cache seed {} {}", publish ? "saved" : "loaded",
++             Common::FS::PathToUTF8String(to.filename()));
++}
++
+ bool PreloadAllPipelines() {
+     static const bool all = [] {
+         const char* value = std::getenv("EDEN_NX2_PRELOAD_ALL_PIPELINES");
+@@ -969,6 +1012,8 @@ PipelineCache::~PipelineCache() {
+     }
+     StopBackgroundPipelines();
+     serialization_thread.WaitForRequests();
++    SyncSdsCacheSeed(device, pipeline_cache_filename, true);
++    SyncSdsCacheSeed(device, mesh_pipeline_cache_filename, true);
+     SaveUsedPipelines();
+     SavePipelineLayouts();
+     disk_replay_workers.ClearRequests();
+@@ -1425,6 +1470,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+     pipeline_cache_filename = cache_path("vulkan");
+     used_pipelines_filename = cache_path("vulkan_used");
+     mesh_pipeline_cache_filename = cache_path("vulkan_mesh");
++    SyncSdsCacheSeed(device, pipeline_cache_filename, false);
++    SyncSdsCacheSeed(device, mesh_pipeline_cache_filename, false);
+     used_pipelines = LoadUsedPipelines(used_pipelines_filename, MaxUsedPipelineAge(device));
+     layouts_filename = base_dir / "layouts.mythos.bin";
+     LoadPipelineLayouts();
+@@ -2341,7 +2388,9 @@ void PipelineCache::EvictUnusedPipelines() {
+     if (device.IsMoltenVK()) {
+         return;
+     }
+-    const u64 EvictAfterFrames = [this] {
++    const bool sds_pressure =
++        Common::EnvGate("SDS_PRESSURE_PIPELINE_EVICTION") && Common::MemoryIsLow();
++    const u64 EvictAfterFrames = sds_pressure ? 1800ULL : [this] {
+         const u64 host_ram = Common::GetMemInfo().TotalPhysicalMemory;
+         return (device.IsIntegrated() || (host_ram != 0 && host_ram <= (u64{18} << 30))) ? 3600ULL
+                                                                                         : 9000ULL;
+@@ -2364,7 +2413,7 @@ void PipelineCache::EvictUnusedPipelines() {
+     }();
+     const size_t keep_limit = retention_limit != 0 && !Common::MemoryIsLow() ? retention_limit : 0;
+     const u64 cutoff = frame_count - EvictAfterFrames;
+-    const bool keep_preloaded =
++    const bool keep_preloaded = !sds_pressure &&
+         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::PipelineKeepPreloaded);
+     size_t built = 0;
+     size_t kept = 0;
+@@ -2487,7 +2536,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::TakeBackgroundPipeline(
+ void PipelineCache::BuildBackgroundPipeline(
+     const GraphicsPipelineCacheKey& key, std::optional<std::vector<FileEnvironment>> envs) {
+     WaitForIdleRuntimeBuilds(background_stop, false, background_paused_us);
+-    bool build = !background_stop.load(std::memory_order_relaxed);
++    const Common::Sds::BackgroundPermit permit{background_stop};
++    bool build = static_cast<bool>(permit);
+     if (build) {
+         std::scoped_lock lock{background_mutex};
+         build = !background_claimed.contains(key);
+diff --git a/src/yuzu_cmd/yuzu.cpp b/src/yuzu_cmd/yuzu.cpp
+index 29b9fae..5671590 100644
+--- a/src/yuzu_cmd/yuzu.cpp
++++ b/src/yuzu_cmd/yuzu.cpp
+@@ -47,6 +47,8 @@
+ #include "common/nx2_sampler.h"
+ #include "common/param_package.h"
+ #include "common/scm_rev.h"
++#include "common/sds_session.h"
++#include "network/verify_user.h"
+ #include "common/settings.h"
+ #include "common/string_util.h"
+ #include "core/core.h"
+@@ -603,7 +605,32 @@ static bool BuildWarm(Core::System& system, int argc, char** argv) {
+ 
+ static void InstallSyncKeyScriptIfEnabled(Core::System& system);
+ 
++static SDL_AppResult StartSdsMatchedRoom() {
++    const char* const password = std::getenv("SDS_MATCHED_ROOM_PASSWORD");
++    if (!password || std::string_view{password}.size() != 32 || !Network::Init()) {
++        return SDL_APP_FAILURE;
++    }
++    bool started = false;
++    if (auto room = Network::GetRoom().lock()) {
++        started = room->Create("SDS Local", "", "127.0.0.1", 24873, password, 2, "", {},
++                               std::make_unique<Network::VerifyUser::NullBackend>());
++        if (started) {
++            Common::Sds::Trace<0>("room-listening");
++            std::string command;
++            std::getline(std::cin, command);
++            room->Destroy();
++            Common::Sds::Trace<1>("room-closed");
++        }
++    }
++    Network::Shutdown();
++    return started ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
++}
++
+ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
++    if (argc == 2 && std::string_view{argv[1]} == "--sds-matched-room") {
++        *appstate = nullptr;
++        return StartSdsMatchedRoom();
++    }
+ #ifdef _WIN32
+     SetUnhandledExceptionFilter(WriteCrashDump);
+ #endif
