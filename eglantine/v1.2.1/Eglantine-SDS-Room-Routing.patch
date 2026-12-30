@@ -1,0 +1,59 @@
+diff --git a/src/core/hle/service/ldn/user_local_communication_service.cpp b/src/core/hle/service/ldn/user_local_communication_service.cpp
+index d7d5204..dced08a 100644
+--- a/src/core/hle/service/ldn/user_local_communication_service.cpp
++++ b/src/core/hle/service/ldn/user_local_communication_service.cpp
+@@ -98,17 +98,16 @@ Result IUserLocalCommunicationService::GetNetworkInfo(
+ Result IUserLocalCommunicationService::GetIpv4Address(Out<Ipv4Address> out_current_address,
+                                                       Out<Ipv4Address> out_subnet_mask) {
+     LOG_INFO(Service_LDN, "called");
+-    const auto network_interface = Network::GetSelectedNetworkInterface();
+-
+-    R_UNLESS(network_interface.has_value(), ResultNoIpAddress);
+-
+-    *out_current_address = {Network::TranslateIPv4(network_interface->ip_address)};
+-    *out_subnet_mask = {Network::TranslateIPv4(network_interface->subnet_mask)};
+-
+-    if (auto room_member = Network::GetRoomMember().lock()) {
+-        if (room_member->IsConnected()) {
+-            *out_current_address = room_member->GetFakeIpAddress();
+-        }
++    const auto room_address = Network::GetRoomIPv4Address();
++    if (room_address && (*room_address)[0] == 192 && (*room_address)[1] == 168) {
++        *out_current_address = *room_address;
++        *out_subnet_mask = {255, 255, 0, 0};
++    } else {
++        const auto network_interface = Network::GetSelectedNetworkInterface();
++        R_UNLESS(network_interface.has_value(), ResultNoIpAddress);
++        *out_current_address = room_address.value_or(
++            Network::TranslateIPv4(network_interface->ip_address));
++        *out_subnet_mask = Network::TranslateIPv4(network_interface->subnet_mask);
+     }
+ 
+     std::reverse(std::begin(*out_current_address), std::end(*out_current_address));
+diff --git a/src/core/internal_network/socket_proxy.cpp b/src/core/internal_network/socket_proxy.cpp
+index fcf3f69..603b8d8 100644
+--- a/src/core/internal_network/socket_proxy.cpp
++++ b/src/core/internal_network/socket_proxy.cpp
+@@ -42,8 +42,11 @@ bool IsAnyAddress(const IPv4Address& address) {
+     return std::all_of(address.begin(), address.end(), [](u8 octet) { return octet == 0; });
+ }
+ 
+-bool IsRoomBroadcast(const IPv4Address& address) {
+-    return address == IPv4Address{255, 255, 255, 255} || address == IPv4Address{192, 168, 255, 255};
++constexpr bool IsRoomBroadcast(const IPv4Address& address, const IPv4Address& room_address) {
++    return address == IPv4Address{255, 255, 255, 255} ||
++           address == IPv4Address{192, 168, 255, 255} ||
++           (room_address[0] == 192 && room_address[1] == 168 &&
++            address == IPv4Address{192, 168, room_address[2], 255});
+ }
+ 
+ u16 InternetChecksum(std::span<const u8> data) {
+@@ -367,7 +370,7 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
+     packet.local_endpoint = current_local_endpoint;
+     packet.remote_endpoint = *addr;
+     packet.protocol = current_protocol;
+-    packet.broadcast = IsRoomBroadcast(packet.remote_endpoint.ip);
++    packet.broadcast = IsRoomBroadcast(packet.remote_endpoint.ip, *room_ip);
+     if (packet.broadcast && !current_broadcast) {
+         return {-1, Errno::INVAL};
+     }

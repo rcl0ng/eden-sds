@@ -2,7 +2,10 @@ param([ValidateRange(1,32)][int]$Jobs = 4)
 
 $ErrorActionPreference = 'Stop'
 $commit = 'c627f65fb3a63d90b5db27df540c524c05e1f86d'
-$patch = Join-Path $PSScriptRoot 'Eglantine-SDS-v1.2.1.patch'
+$patches = @(
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-v1.2.1.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Room-Routing.patch')
+)
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
 $build = Join-Path $buildRoot 'win-x64'
@@ -72,19 +75,21 @@ $revision = & $git -C $source rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -ne $commit) {
     throw "Expected Eglantine v1.2.1 commit $commit in $source."
 }
-# Git for Windows may check out the SDS repository with CRLF line endings.
-# Apply a normalized patch to the LF-only upstream clone.
-$normalizedPatch = Join-Path $buildRoot 'sds-lf.patch'
-$patchText = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
-[IO.File]::WriteAllText($normalizedPatch, $patchText, [Text.UTF8Encoding]::new($false))
-$patchAlreadyApplied = & {
-    $PSNativeCommandUseErrorActionPreference = $false
-    & $git -c core.autocrlf=false -C $source apply --reverse --check --quiet $normalizedPatch
-    $LASTEXITCODE -eq 0
-}
-if (!$patchAlreadyApplied) {
-    Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply','--check',$normalizedPatch)
-    Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply',$normalizedPatch)
+# Normalize each patch for the LF-only upstream checkout.
+foreach ($patch in $patches) {
+    $patchName = [IO.Path]::GetFileNameWithoutExtension($patch)
+    $normalizedPatch = Join-Path $buildRoot "$patchName.lf.patch"
+    $patchText = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
+    [IO.File]::WriteAllText($normalizedPatch, $patchText, [Text.UTF8Encoding]::new($false))
+    $patchAlreadyApplied = & {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $git -c core.autocrlf=false -C $source apply --reverse --check --quiet $normalizedPatch
+        $LASTEXITCODE -eq 0
+    }
+    if (!$patchAlreadyApplied) {
+        Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply','--check',$normalizedPatch)
+        Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply',$normalizedPatch)
+    }
 }
 
 # Use the standalone SDL target with the upstream Windows ABI and bundled libraries.
