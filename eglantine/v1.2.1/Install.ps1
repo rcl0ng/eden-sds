@@ -7,7 +7,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $rootPath = (Resolve-Path -LiteralPath $Root).ProviderPath
-$backupRoot = Join-Path $rootPath 'SDS-backups\Eglantine-Native-FPS-Test'
+$backupRoot = Join-Path $rootPath 'SDS-backups\Eglantine-Matched-Room'
+. (Join-Path $PSScriptRoot 'Update-Launcher.ps1')
+$launcher = Join-Path $rootPath 'SunshineDualScreen\Launch-Eglantine.ps1'
+if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "Missing SDS launcher: $launcher" }
 $lockPath = Join-Path $rootPath 'SunshineDualScreen\config\game.lock'
 $targets = @(foreach ($seat in 1,2) {
     $folder = Join-Path $rootPath "emulators\SDS-NX2-P$seat"
@@ -56,6 +59,7 @@ if (!$Rollback -and $BuildIfMissing -and
 $lock = $null
 $plans = @()
 $applied = @()
+$launcherInput = $null
 try {
     if (!(Test-Path -LiteralPath (Split-Path $lockPath -Parent) -PathType Container)) {
         throw 'The SDS config folder was not found.'
@@ -120,7 +124,39 @@ try {
             Stage="$($target.Path).$tag.tmp"; Backup=(Join-Path $transaction $target.Name)
         }
     }
-    if (!$plans.Count) { Write-Host 'Both seats are already on the requested binaries.'; return }
+
+    $launcherCurrent = Get-Digest $launcher
+    $launcherBackup = Join-Path $transaction 'Launch-Eglantine.ps1'
+    if ($Rollback) {
+        if (!$record.Launcher) { throw 'The backup does not include an SDS launcher.' }
+        $launcherInput = Join-Path $Backup 'Launch-Eglantine.ps1'
+        $launcherDigest = $record.Launcher.Original
+        if ((Get-Digest $launcherInput) -ine $launcherDigest -or
+            ($launcherCurrent -ine $record.Launcher.Installed -and $launcherCurrent -ine $launcherDigest)) {
+            throw 'The launcher backup failed verification or the launcher was edited after installation.'
+        }
+    } else {
+        $launcherInput = Join-Path (Split-Path $launcher -Parent) "sds-launcher-$tag.tmp"
+        $launcherSource = [IO.File]::ReadAllText($launcher)
+        $launcherText = ConvertTo-MatchedSdsLauncher $launcherSource
+        $tokens = $null
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($launcherText, [ref]$tokens, [ref]$parseErrors)
+        if ($parseErrors.Count) { throw $parseErrors[0].Message }
+        if ($launcherText -ceq $launcherSource) {
+            $launcherDigest = $launcherCurrent
+        } else {
+            [IO.File]::WriteAllText($launcherInput, $launcherText, [Text.UTF8Encoding]::new($true))
+            $launcherDigest = Get-Digest $launcherInput
+        }
+    }
+    if ($launcherDigest -ine $launcherCurrent) {
+        $plans += [pscustomobject]@{
+            Target=$launcher; Input=$launcherInput; OutputHash=$launcherDigest; Prior=$launcherCurrent
+            Stage="$launcher.$tag.tmp"; Backup=$launcherBackup
+        }
+    }
+    if (!$plans.Count) { Write-Host 'The requested SDS installation is already in place.'; return }
     $null = New-Item -ItemType Directory -Path $transaction -Force
 
     foreach ($plan in $plans) {
@@ -145,12 +181,16 @@ try {
                 Copy-Item -LiteralPath $target.Path -Destination $backupFile
             }
         }
+        if (!(Test-Path -LiteralPath $launcherBackup)) {
+            Copy-Item -LiteralPath $launcher -Destination $launcherBackup
+        }
         $manifestStage = Join-Path $transaction 'install.tmp'
-        [ordered]@{ Root=$rootPath; Seats=$seats } | ConvertTo-Json -Depth 5 |
+        [ordered]@{ Root=$rootPath; Seats=$seats; Launcher=@{ Original=$launcherCurrent; Installed=$launcherDigest } } | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath $manifestStage -Encoding UTF8
         [IO.File]::Move($manifestStage, (Join-Path $transaction 'install.json'))
     }
-    Write-Host "Both SDS seats are ready. Backup: $transaction"
+    Write-Host "Both SDS seats and the launcher are ready. Backup: $transaction"
+    if (!$Rollback) { Write-Host 'Use SDS-Settings.bat to select the room, frame gen, and performance options.' }
 } catch {
     foreach ($plan in $applied) {
         try {
@@ -164,6 +204,9 @@ try {
         if (Test-Path -LiteralPath $plan.Stage) {
             Remove-Item -LiteralPath $plan.Stage -Force -ErrorAction SilentlyContinue
         }
+    }
+    if (!$Rollback -and $launcherInput -and (Test-Path -LiteralPath $launcherInput -PathType Leaf)) {
+        Remove-Item -LiteralPath $launcherInput -Force -ErrorAction SilentlyContinue
     }
     if ($lock) { $lock.Dispose() }
 }
