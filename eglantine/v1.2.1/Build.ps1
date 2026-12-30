@@ -59,8 +59,12 @@ if ($LASTEXITCODE -ne 0 -or $revision -ne $commit) {
 $normalizedPatch = Join-Path $buildRoot 'sds-lf.patch'
 $patchText = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
 [IO.File]::WriteAllText($normalizedPatch, $patchText, [Text.UTF8Encoding]::new($false))
-& $git -c core.autocrlf=false -C $source apply --reverse --check $normalizedPatch 2>$null
-if ($LASTEXITCODE -ne 0) {
+$patchAlreadyApplied = & {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $git -c core.autocrlf=false -C $source apply --reverse --check --quiet $normalizedPatch
+    $LASTEXITCODE -eq 0
+}
+if (!$patchAlreadyApplied) {
     Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply','--check',$normalizedPatch)
     Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply',$normalizedPatch)
 }
