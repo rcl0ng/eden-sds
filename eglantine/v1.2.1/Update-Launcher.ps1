@@ -3,6 +3,8 @@ function ConvertTo-MatchedSdsLauncher([string]$Source) {
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     function Set-LauncherFragment([string]$Before, [string]$After) {
+        $Before = $Before.Replace("`r`n", "`n")
+        $After = $After.Replace("`r`n", "`n")
         $first = $text.IndexOf($Before, [StringComparison]::Ordinal)
         if ($first -lt 0 -or $first -ne $text.LastIndexOf($Before, [StringComparison]::Ordinal)) {
             throw "This SDS launcher layout differs from the supported version. Missing or ambiguous anchor: $Before"
