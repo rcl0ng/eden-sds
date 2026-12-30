@@ -541,7 +541,7 @@ index 0000000..f54f2fb
 +}
 diff --git a/src/common/sds_session.h b/src/common/sds_session.h
 new file mode 100644
-index 0000000..48816b4
+index 0000000..cf8ad66
 --- /dev/null
 +++ b/src/common/sds_session.h
 @@ -0,0 +1,43 @@
@@ -582,7 +582,7 @@ index 0000000..48816b4
 +
 +inline void MarkReady() {
 +    if (const char* path = std::getenv("SDS_FIRST_FRAME_FILE"); path && *path) {
-+        std::ofstream file{std::filesystem::u8path(path)};
++        std::ofstream file{std::filesystem::path{path}};
 +        file << "present\n";
 +    }
 +}
@@ -791,7 +791,7 @@ index f6b4592..4bdba1a 100644
              CompileLibraryProgram(program);
          } catch (const std::exception& e) {
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-index d01c584..03562fd 100644
+index d01c584..11d9b77 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 @@ -42,6 +42,7 @@
@@ -829,7 +829,7 @@ index d01c584..03562fd 100644
 +    if (relative_cache.empty() || *relative_cache.begin() == "..") {
 +        return;
 +    }
-+    const auto seed = std::filesystem::u8path(seed_root) /
++    const auto seed = std::filesystem::path{seed_root} /
 +                      fmt::format("mythos-{}-{}-{}", CACHE_VERSION, device.GetDeviceID(),
 +                                  device.GetDriverVersion()) /
 +                      relative_cache;
