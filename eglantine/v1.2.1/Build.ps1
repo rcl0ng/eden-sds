@@ -27,7 +27,7 @@ if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) {
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'No Visual Studio installation with the x64 C++ toolset was found.' }
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-$vsEnvironment = cmd.exe /d /s /c ('""{0}" >nul && set"' -f $vcvars)
+$vsEnvironment = cmd.exe /c "`"$vcvars`" >nul && set"
 if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the Visual Studio x64 build environment.' }
 foreach ($line in $vsEnvironment) {
     if ($line -match '^([^=]+)=(.*)$') {
