@@ -38,7 +38,25 @@ foreach ($line in $vsEnvironment) {
 $git = Find-Tool 'git.exe' ''
 $preferredClang = Join-Path $vs 'VC\Tools\Llvm\x64\bin\clang-cl.exe'
 $clang = if (Test-Path -LiteralPath $preferredClang) { $preferredClang } else { Find-Tool 'clang-cl.exe' '' }
-$cmake = Find-Tool 'cmake.exe' (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe')
+$bundledCMake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+$standaloneCMake = Join-Path $env:ProgramFiles 'CMake\bin\cmake.exe'
+$cmakeCandidates = @($bundledCMake, $standaloneCMake) + @(
+    Get-Command cmake.exe -All -CommandType Application -ErrorAction SilentlyContinue |
+        ForEach-Object Source
+)
+$cmake = $null
+foreach ($candidate in ($cmakeCandidates | Select-Object -Unique)) {
+    if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    $versionOutput = @(& $candidate --version)
+    if ($LASTEXITCODE -eq 0 -and $versionOutput[0] -match '^cmake version (\d+\.\d+\.\d+)' -and
+        [version]$Matches[1] -ge [version]'4.1.0') {
+        $cmake = $candidate
+        break
+    }
+}
+if (!$cmake) {
+    throw 'Install Windows x64 CMake 4.1 or newer from https://cmake.org/download/. CMake 3.31 and 4.0 cannot select C++26 with clang-cl.'
+}
 $ninja = Find-Tool 'ninja.exe' (Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
 Invoke-BuildTool $clang @('--version')
 Invoke-BuildTool $cmake @('--version')
@@ -81,6 +99,15 @@ $flags = @(
     '-DYUZU_TESTS=OFF','-DBUILD_TESTING=OFF','-DENABLE_WERROR=OFF',
     '-DENABLE_LSFG=ON','-DENABLE_UPDATE_CHECKER=OFF','-DEGLANTINE_RELEASE_PLATFORM=windows-x86_64'
 )
+$cache = Join-Path $build 'CMakeCache.txt'
+if (Test-Path -LiteralPath $cache -PathType Leaf) {
+    $cachedCommand = Select-String -LiteralPath $cache -Pattern '^CMAKE_COMMAND:INTERNAL=(.+)$' |
+        Select-Object -First 1
+    if ($cachedCommand -and
+        [IO.Path]::GetFullPath($cachedCommand.Matches[0].Groups[1].Value) -ine [IO.Path]::GetFullPath($cmake)) {
+        $flags = @('--fresh') + $flags
+    }
+}
 Invoke-BuildTool $cmake $flags
 Invoke-BuildTool $cmake @('--build',$build,'--target','yuzu-cmd','--parallel',[string]$Jobs)
 
