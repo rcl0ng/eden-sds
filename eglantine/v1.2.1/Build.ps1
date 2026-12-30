@@ -54,10 +54,15 @@ $revision = & $git -C $source rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -ne $commit) {
     throw "Expected Eglantine v1.2.1 commit $commit in $source."
 }
-& $git -C $source apply --reverse --check $patch 2>$null
+# Git for Windows may check out the SDS repository with CRLF line endings.
+# Apply a normalized patch to the LF-only upstream clone.
+$normalizedPatch = Join-Path $buildRoot 'sds-lf.patch'
+$patchText = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
+[IO.File]::WriteAllText($normalizedPatch, $patchText, [Text.UTF8Encoding]::new($false))
+& $git -c core.autocrlf=false -C $source apply --reverse --check $normalizedPatch 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Invoke-BuildTool $git @('-C',$source,'apply','--check',$patch)
-    Invoke-BuildTool $git @('-C',$source,'apply',$patch)
+    Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply','--check',$normalizedPatch)
+    Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply',$normalizedPatch)
 }
 
 # Use the standalone SDL target with the upstream Windows ABI and bundled libraries.
