@@ -1,0 +1,465 @@
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+index d0954a4..c559a9c 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+@@ -35,6 +35,7 @@
+ #include "video_core/renderer_vulkan/present/fsr.h"
+ #include "video_core/renderer_vulkan/present/fsr3.h"
+ #include "video_core/renderer_vulkan/present/sgsr.h"
++#include "video_core/renderer_vulkan/present/sds_test_hud.h"
+ #include "video_core/renderer_vulkan/present/util.h"
+ #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
+ #include "video_core/renderer_vulkan/vk_present_manager.h"
+@@ -998,6 +999,22 @@ void Context::Impl::Enqueue(Command&& command, std::shared_ptr<InFlight> flight)
+     work_cv.notify_one();
+ }
+ 
++namespace {
++u64 SdsCacheCeiling() {
++    static const u64 cap = [] {
++        if (const auto configured = Sds::ParseCap(std::getenv("SDS_NX_CACHE_CAP_MIB"))) {
++            return *configured;
++        }
++        // Reuse the existing SDS menu control, but keep Eglantine's pressure policy active.
++        if (const u64 menu = Debug::Get().storage_budget_bytes; menu != 0) {
++            return menu;
++        }
++        return u64{1536} * Sds::MiB;
++    }();
++    return cap;
++}
++} // namespace
++
+ void Context::Impl::UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memory) {
+     const bool was_limited = LimitedVram();
+     const u64 heap = device.GetMainHeapSize();
+@@ -1012,7 +1029,12 @@ void Context::Impl::UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memor
+     }
+     pool_mirror_budget.store(MemoryPolicy::PoolMirrors(memory.budget, ~u64{0}, limited),
+                              std::memory_order_relaxed);
+-    if (!storage_cache_budget_auto || memory.budget == 0) {
++    if (!storage_cache_budget_auto) {
++        return;
++    }
++    const u64 cap = SdsCacheCeiling();
++    if (memory.budget == 0) {
++        storage_cache_budget = Sds::ClampBudget(storage_cache_budget, cap);
+         return;
+     }
+     const MemoryFacts facts{.heap = heap,
+@@ -1020,16 +1042,18 @@ void Context::Impl::UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memor
+                             .occupied = memory.occupied,
+                             .image_cache = storage_cache_bytes,
+                             .unified = device.IsIntegrated()};
+-    const u64 next =
+-        image_cache_budget.Next(storage_cache_budget, MemoryPolicy::ImageCache(facts, limited),
+-                                stats.presents.load(std::memory_order_relaxed), limited);
++    const u64 target = Sds::ClampBudget(MemoryPolicy::ImageCache(facts, limited), cap);
++    const u64 next = Sds::ClampBudget(
++        image_cache_budget.Next(storage_cache_budget, target,
++                                stats.presents.load(std::memory_order_relaxed), limited),
++        cap);
+     if (next != storage_cache_budget) {
+         storage_cache_budget = next;
+         LOG_INFO(Render_Vulkan,
+                  "[nvn] storage cache budget {} MiB: device budget {} MiB, in use {} MiB, images "
+-                 "{} MiB (EDEN_NX2_NVN_STORAGE_BUDGET_MIB overrides)",
++                 "{} MiB, SDS ceiling {} MiB (0 = uncapped)",
+                  next >> 20, memory.budget >> 20, memory.occupied >> 20,
+-                 storage_cache_bytes >> 20);
++                 storage_cache_bytes >> 20, cap >> 20);
+     }
+ }
+ 
+@@ -1214,10 +1238,14 @@ void Context::Impl::Dispatch(Command& command) {
+                          c.title_id, impl.trim_age_presents);
+             }
+             impl.storage_cache_budget_auto =
+-                c.title_id != 0 && !impl.options.storage_cache_budget_bytes.has_value() &&
+-                Debug::Get().storage_budget_bytes == 0;
++                c.title_id != 0 && !impl.options.storage_cache_budget_bytes.has_value();
+             impl.image_cache_budget = {};
+             impl.UpdateMemoryPolicy(impl.device.GetDeviceMemoryPressure(impl.vma));
++            if (impl.storage_cache_budget_auto) {
++                LOG_INFO(Render_Vulkan,
++                         "[nvn] SDS adaptive budget {} MiB, ceiling {} MiB (0 = uncapped)",
++                         impl.storage_cache_budget >> 20, SdsCacheCeiling() >> 20);
++            }
+             if (impl.HostImportEnabled()) {
+                 std::string probe_error;
+                 VkResult probe_result = VK_SUCCESS;
+diff --git a/src/video_core/renderer_vulkan/present/sds_test_hud.h b/src/video_core/renderer_vulkan/present/sds_test_hud.h
+new file mode 100644
+index 0000000..26f8e2f
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/present/sds_test_hud.h
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <charconv>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <optional>
++#include <string_view>
++
++namespace Vulkan::Sds {
++
++inline constexpr std::uint64_t MiB = 1024 * 1024;
++
++// Explicit zero means automatic sizing without an SDS ceiling.
++inline std::optional<std::uint64_t> ParseCap(const char* value) {
++    if (!value) {
++        return std::nullopt;
++    }
++    const std::string_view text{value};
++    std::uint64_t mib{};
++    const auto end = text.data() + text.size();
++    const auto parsed = std::from_chars(text.data(), end, mib);
++    if (parsed.ec != std::errc{} || parsed.ptr != end || mib > 65536) {
++        return std::nullopt;
++    }
++    return mib * MiB;
++}
++
++constexpr std::uint64_t ClampBudget(std::uint64_t budget, std::uint64_t cap) {
++    return cap ? (std::min)(budget, cap) : budget;
++}
++
++class FrameRates {
++public:
++    using Clock = std::chrono::steady_clock;
++
++    void Update(Clock::time_point now, std::uint64_t guest) {
++        if (!started || guest < guest_start) {
++            started = true;
++            start = now;
++            guest_start = guest;
++            present_start = accepted;
++            return;
++        }
++        const auto elapsed = now - start;
++        if (elapsed < std::chrono::milliseconds{500}) {
++            return;
++        }
++        const double seconds = std::chrono::duration<double>(elapsed).count();
++        const auto rate = [seconds](std::uint64_t count) {
++            return static_cast<unsigned>((std::min)(999.0, count / seconds + 0.5));
++        };
++        std::snprintf(label.data(), label.size(), "G %u P %u",
++                      rate(guest - guest_start), rate(accepted - present_start));
++        start = now;
++        guest_start = guest;
++        present_start = accepted;
++    }
++
++    void Presented() {
++        ++accepted;
++    }
++
++    [[nodiscard]] std::string_view Label() const {
++        return label.data();
++    }
++
++private:
++    Clock::time_point start{};
++    std::uint64_t guest_start{};
++    std::uint64_t present_start{};
++    std::uint64_t accepted{};
++    bool started{};
++    std::array<char, 14> label{'G', ' ', '-', '-', ' ', 'P', ' ', '-', '-'};
++};
++
++constexpr std::array<unsigned, 7> Glyph(char character) {
++    switch (character) {
++    case '0': return {14, 17, 17, 17, 17, 17, 14};
++    case '1': return {4, 12, 4, 4, 4, 4, 14};
++    case '2': return {14, 17, 1, 2, 4, 8, 31};
++    case '3': return {30, 1, 1, 14, 1, 1, 30};
++    case '4': return {2, 6, 10, 18, 31, 2, 2};
++    case '5': return {31, 16, 16, 30, 1, 1, 30};
++    case '6': return {14, 16, 16, 30, 17, 17, 14};
++    case '7': return {31, 1, 2, 4, 8, 8, 8};
++    case '8': return {14, 17, 17, 14, 17, 17, 14};
++    case '9': return {14, 17, 17, 15, 1, 1, 14};
++    case 'G': return {14, 17, 16, 23, 17, 17, 15};
++    case 'P': return {30, 17, 17, 30, 16, 16, 16};
++    case '-': return {0, 0, 0, 14, 0, 0, 0};
++    default: return {};
++    }
++}
++
++} // namespace Vulkan::Sds
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index c796419..08269ec 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -11,6 +11,7 @@
+ #include <chrono>
+ #include <vector>
+ 
++#include "common/frame_stats.h"
+ #include "common/logging.h"
+ #include "common/settings.h"
+ #include "common/thread.h"
+@@ -815,8 +816,12 @@ void PresentManager::SubmitToSwapchain(Frame* frame) {
+                          MakeImageCopy(frame->width, frame->height, extent.width, extent.height));
+     }
+ 
++    sds_hud_rates.Update(std::chrono::steady_clock::now(), Common::FrameStats::PresentCount());
++    const bool drew_hud = swapchain.DrawSdsHud(cmdbuf, sds_hud_rates.Label());
++    const auto barriers = drew_hud ? vk::Span<VkImageMemoryBarrier>{&post_barriers[1], 1}
++                                   : vk::Span<VkImageMemoryBarrier>{post_barriers};
+     cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, {},
+-                           {}, {}, post_barriers);
++                           {}, {}, barriers);
+ 
+     CheckPresentationResult(cmdbuf.TryEnd(), "end swapchain command buffer", *frame);
+ 
+@@ -875,6 +880,8 @@ void PresentManager::SubmitToSwapchain(Frame* frame) {
+     switch (const VkResult result = swapchain.Present(render_semaphore)) {
+     case VK_SUCCESS:
+     case VK_SUBOPTIMAL_KHR:
++        sds_hud_rates.Presented();
++        break;
+     case VK_ERROR_OUT_OF_DATE_KHR:
+         break;
+     case VK_ERROR_SURFACE_LOST_KHR:
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.h b/src/video_core/renderer_vulkan/vk_present_manager.h
+index 21e0e1a..b0a553f 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.h
++++ b/src/video_core/renderer_vulkan/vk_present_manager.h
+@@ -18,6 +18,7 @@
+ #include "common/common_types.h"
+ #include "common/hdr.h"
+ #include "common/polyfill_thread.h"
++#include "video_core/renderer_vulkan/present/sds_test_hud.h"
+ #include "video_core/vulkan_common/vulkan_memory_allocator.h"
+ #include "video_core/vulkan_common/vulkan_wrapper.h"
+ 
+@@ -136,6 +137,7 @@ private:
+     bool wake_present_hold{};
+     bool surface_needs_recreation{};
+     bool presentation_unavailable{};
++    Sds::FrameRates sds_hud_rates;
+     std::atomic<std::size_t> image_count{};
+     std::atomic<std::size_t> swapchain_image_count{};
+     std::atomic<VkFormat> swapchain_image_format{};
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index 16316f5..1416645 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -9,11 +9,13 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <vector>
+ 
+ #include "common/logging.h"
+ #include "common/settings.h"
+ #include "common/settings_enums.h"
++#include "video_core/renderer_vulkan/present/sds_test_hud.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ #include "video_core/renderer_vulkan/vk_swapchain.h"
+ #include "video_core/vulkan_common/vk_enum_string_helper.h"
+@@ -155,6 +157,7 @@ VkResult Swapchain::TryCreate(
+         return result;
+     }
+ 
++    CreateSdsHud();
+     resource_ticks.resize(image_count);
+     is_outdated = false;
+     return VK_SUCCESS;
+@@ -321,6 +324,9 @@ VkResult Swapchain::CreateSemaphores() {
+ }
+ 
+ void Swapchain::Destroy() {
++    sds_hud_frames.clear();
++    sds_hud_views.clear();
++    sds_hud_pass.reset();
+     frame_index = 0;
+     image_index = 0;
+     image_count = 0;
+@@ -331,6 +337,139 @@ void Swapchain::Destroy() {
+     swapchain.reset();
+ }
+ 
++void Swapchain::CreateSdsHud() {
++    const char* enabled = std::getenv("SDS_NX_FPS_HUD");
++    if (enabled && std::string_view{enabled} == "0") {
++        return;
++    }
++
++    const VkAttachmentDescription attachment{
++        .format = GetImageFormat(),
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
++        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
++        .initialLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++        .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++    };
++    const VkAttachmentReference color{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
++    const VkSubpassDescription subpass{
++        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
++        .colorAttachmentCount = 1,
++        .pColorAttachments = &color,
++    };
++    const VkSubpassDependency after_copy{
++        .srcSubpass = VK_SUBPASS_EXTERNAL,
++        .dstSubpass = 0,
++        .srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT,
++        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++    };
++
++    try {
++        const auto& logical = device.GetLogical();
++        sds_hud_pass = logical.CreateRenderPass({
++            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
++            .attachmentCount = 1,
++            .pAttachments = &attachment,
++            .subpassCount = 1,
++            .pSubpasses = &subpass,
++            .dependencyCount = 1,
++            .pDependencies = &after_copy,
++        });
++        for (const VkImage image : images) {
++            sds_hud_views.push_back(logical.CreateImageView({
++                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++                .image = image,
++                .viewType = VK_IMAGE_VIEW_TYPE_2D,
++                .format = GetImageFormat(),
++                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++            }));
++            const VkImageView view = *sds_hud_views.back();
++            sds_hud_frames.push_back(logical.CreateFramebuffer({
++                .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
++                .renderPass = *sds_hud_pass,
++                .attachmentCount = 1,
++                .pAttachments = &view,
++                .width = extent.width,
++                .height = extent.height,
++                .layers = 1,
++            }));
++        }
++    } catch (const vk::Exception& error) {
++        sds_hud_frames.clear();
++        sds_hud_views.clear();
++        sds_hud_pass.reset();
++        LOG_WARNING(Render_Vulkan, "SDS frame counter unavailable: {}", error.what());
++    }
++}
++
++bool Swapchain::DrawSdsHud(const vk::CommandBuffer& cmdbuf, std::string_view text) {
++    if (!sds_hud_pass || image_index >= sds_hud_frames.size() || text.empty() || text.size() > 13) {
++        return false;
++    }
++    constexpr u32 inset = 10;
++    constexpr u32 pad = 3;
++    const u32 pixel = std::clamp(extent.height / 320, 1u, 4u);
++    const u32 width = (static_cast<u32>(text.size()) * 6 + 2 * pad) * pixel;
++    const u32 height = (7 + 2 * pad) * pixel;
++    if (extent.width < inset + width || extent.height < inset + height) {
++        return false;
++    }
++    const VkRect2D area{{inset, inset}, {width, height}};
++    cmdbuf.BeginRenderPass({
++        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
++        .renderPass = *sds_hud_pass,
++        .framebuffer = *sds_hud_frames[image_index],
++        .renderArea = area,
++    }, VK_SUBPASS_CONTENTS_INLINE);
++
++    const VkClearAttachment background{
++        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++        .colorAttachment = 0,
++        .clearValue = {.color = {.float32 = {0.02f, 0.02f, 0.02f, 1.0f}}},
++    };
++    cmdbuf.ClearAttachments(background, VkClearRect{area, 0, 1});
++
++    // Up to three lit runs per five-pixel row. Render all glyphs in one clear command.
++    std::array<VkClearRect, 13 * 7 * 3> bars{};
++    size_t count = 0;
++    for (u32 i = 0; i < text.size(); ++i) {
++        const auto glyph = Sds::Glyph(text[i]);
++        for (u32 y = 0; y < glyph.size(); ++y) {
++            for (u32 x = 0; x < 5;) {
++                if ((glyph[y] & (16u >> x)) == 0) {
++                    ++x;
++                    continue;
++                }
++                const u32 begin = x++;
++                while (x < 5 && (glyph[y] & (16u >> x)) != 0) {
++                    ++x;
++                }
++                bars[count++] = {
++                    {{static_cast<s32>(inset + (pad + i * 6 + begin) * pixel),
++                      static_cast<s32>(inset + (pad + y) * pixel)},
++                     {(x - begin) * pixel, pixel}},
++                    0,
++                    1,
++                };
++            }
++        }
++    }
++    if (count) {
++        const VkClearAttachment letters{
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .colorAttachment = 0,
++            .clearValue = {.color = {.float32 = {0.92f, 0.92f, 0.92f, 1.0f}}},
++        };
++        cmdbuf.ClearAttachments(letters, {bars.data(), count});
++    }
++    cmdbuf.EndRenderPass();
++    return true;
++}
++
+ bool Swapchain::NeedsPresentModeUpdate() const {
+     const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
+     return present_mode != requested_mode;
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.h b/src/video_core/renderer_vulkan/vk_swapchain.h
+index 0f8219c..10d00de 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.h
++++ b/src/video_core/renderer_vulkan/vk_swapchain.h
+@@ -9,6 +9,7 @@
+ 
+ #pragma once
+ 
++#include <string_view>
+ #include <vector>
+ 
+ #include "common/common_types.h"
+@@ -56,6 +57,8 @@ public:
+ 
+     [[nodiscard]] VkResult Present(VkSemaphore render_semaphore);
+ 
++    bool DrawSdsHud(const vk::CommandBuffer& cmdbuf, std::string_view text);
++
+     bool NeedsRecreation() const {
+         return IsOutDated() || IsSubOptimal() || NeedsPresentModeUpdate();
+     }
+@@ -126,6 +129,7 @@ private:
+     [[nodiscard]] VkResult CreateSemaphores();
+ 
+     void Destroy();
++    void CreateSdsHud();
+ 
+     bool NeedsPresentModeUpdate() const;
+ 
+@@ -135,6 +139,9 @@ private:
+     Scheduler& scheduler;
+ 
+     vk::SwapchainKHR swapchain;
++    vk::RenderPass sds_hud_pass;
++    std::vector<vk::ImageView> sds_hud_views;
++    std::vector<vk::Framebuffer> sds_hud_frames;
+ 
+     std::size_t image_count{};
+     std::vector<VkImage> images;

@@ -1,0 +1,73 @@
+name: Eglantine SDS native FPS test
+on:
+  push:
+    branches: [codex/eglantine-sds-native-fps]
+    paths:
+      - .github/workflows/eglantine-sds-windows.yml
+      - eglantine/v1.2.1/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned upstream Vulkan SDK
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'sds-install-vulkan-sdk.ps1'
+          $revision = 'c627f65fb3a63d90b5db27df540c524c05e1f86d'
+          $uri = "https://raw.githubusercontent.com/Eglantine-Community/Eglantine/$revision/tools/windows/install-vulkan-sdk.ps1"
+          $sdk = 'C:\VulkanSDK\1.4.341.1'
+          if (!(Test-Path (Join-Path $sdk 'Bin\glslangValidator.exe'))) {
+            Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $setup
+            Push-Location $env:RUNNER_TEMP
+            try { & $setup } finally { Pop-Location }
+          } else {
+            "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            (Join-Path $sdk 'Bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (!(Test-Path (Join-Path $sdk 'Bin\glslangValidator.exe'))) {
+            throw "Vulkan SDK setup did not provide glslangValidator at $sdk."
+          }
+
+      - name: Build Eglantine SDL CLI
+        shell: pwsh
+        run: ./eglantine/v1.2.1/Build.ps1 -Jobs 3
+
+      - name: Assemble SDS drop-in package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:GITHUB_WORKSPACE 'eglantine/v1.2.1'
+          $stage = Join-Path $env:RUNNER_TEMP 'SDS-Eglantine-Native-FPS'
+          $payload = Join-Path $kit 'Payload/eden-cli.exe'
+          $hash = (Get-Content (Join-Path $kit 'Payload/eden-cli.sha256') -Raw).Trim()
+          if ((Get-FileHash $payload -Algorithm SHA256).Hash -ne $hash) {
+            throw 'Build artifact hash does not match the payload manifest.'
+          }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Get-ChildItem -LiteralPath $kit -Force | Where-Object Name -ne '_build' |
+            Copy-Item -Destination $stage -Recurse
+          Compress-Archive -Path "$stage/*" -DestinationPath SDS-Eglantine-Native-FPS-Windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDS-Eglantine-Native-FPS-Windows-x64
+          path: SDS-Eglantine-Native-FPS-Windows-x64.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Eglantine-configure-log
+          path: eglantine/v1.2.1/_build/win-x64/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
