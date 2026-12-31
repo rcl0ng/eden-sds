@@ -199,13 +199,31 @@ if ($Explain -or $MaxSteps) {
         Write-Host "Configuration mismatch: $($reasons -join '; '). Preview is for the existing graph."
     }
     $report = Join-Path $buildRoot 'ninja-explain.txt'
-    $plan = @(& {
+    function Get-NinjaPreview([string]$Graph) {
         $ErrorActionPreference = 'Continue'
         $PSNativeCommandUseErrorActionPreference = $false
         $env:NINJA_STATUS = '[%f/%t] '
-        & $ninja -C $build -n -d explain yuzu-cmd 2>&1 | ForEach-Object { $_.ToString() }
+        & $ninja -C $build -f $Graph -n -d explain yuzu-cmd 2>&1 | ForEach-Object { $_.ToString() }
         if ($LASTEXITCODE -ne 0) { throw "Ninja preview exited with code $LASTEXITCODE." }
-    })
+    }
+    $plan = @(Get-NinjaPreview 'build.ninja')
+    if (!$reasons.Count -and ($plan -match 'Re-checking globbed directories|VerifyGlobs\.cmake_force')) {
+        # CONFIGURE_DEPENDS has an always-dirty check. In dry-run mode Ninja
+        # cannot restat its output, so it stops at a speculative CMake rerun.
+        # Settle only the manifest, then inspect the verified graph through
+        # a temporary include so -n doesn't speculate about the same check.
+        $plan | Set-Content -LiteralPath $report -Encoding UTF8
+        Write-Host 'Checking CMake directory lists and refreshing build.ninja if needed.'
+        Invoke-BuildTool $ninja @('-C',$build,'build.ninja')
+        $wrapper = 'sds-preview-' + [Guid]::NewGuid().ToString('N') + '.ninja'
+        $wrapperPath = Join-Path $build $wrapper
+        try {
+            [IO.File]::WriteAllText($wrapperPath, "include build.ninja`n", [Text.Encoding]::ASCII)
+            $plan = @(Get-NinjaPreview $wrapper)
+        } finally {
+            Remove-Item -LiteralPath $wrapperPath -Force -ErrorAction SilentlyContinue
+        }
+    }
     $plan | Set-Content -LiteralPath $report -Encoding UTF8
     $tasks = @($plan | Where-Object { $_ -match '^\[\d+/\d+\]' })
     $regen = @($plan | Where-Object { $_ -match 'Re-running CMake|regenerate-during-build|rebuilding.*build\.ninja' })
