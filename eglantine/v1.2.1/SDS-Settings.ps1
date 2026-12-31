@@ -24,6 +24,7 @@ $options = [ordered]@{
     SplitBudget = 'Split NVN cache targets (1024 MiB images + 512 MiB mirrors each)'
     LowHints = 'Pace Windows cold hints and log call times'
     RamSavers = 'Reclaim idle Vulkan texture allocations when RAM is low'
+    TextureCacheTest = 'Emulated GPU texture-cache targets (1536 MiB expected / 2304 MiB critical per seat)'
     LowLatency = 'Limit intermediate Vulkan presentation to two frames'
     WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
     RollingLogs = 'Record rolling RAM, page reads and GPU memory'
@@ -116,6 +117,55 @@ function Save-SdsSettings($Settings) {
     }
 }
 
+function Add-TextureCacheTestToLauncher {
+    $marker = '# SDS texture-cache test'
+    $source = [IO.File]::ReadAllText($launcher, $utf8)
+    if ($source.Contains($marker)) { return }
+
+    $defaults = [regex]'(?m)^    RollingLogs = \$false(?=\r?$)'
+    $seatFlags = [regex]'(?m)^        \$info\.EnvironmentVariables\[''SDS_RAM_SAVERS''\] = \[string\]\[int\]\$sdsTuning\.RamSavers(?=\r?$)'
+    if ($defaults.Matches($source).Count -ne 1 -or $seatFlags.Matches($source).Count -ne 1) {
+        throw 'Cannot add the texture-cache test to this launcher layout.'
+    }
+
+    $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $settingsMatch = $defaults.Match($source)
+    $updated = $source.Insert($settingsMatch.Index + $settingsMatch.Length,
+        "$newline    $marker$newline    TextureCacheTest = `$false")
+    $launchFlags = @'
+        if ($sdsTuning.TextureCacheTest) {
+            $info.EnvironmentVariables['EDEN_NX2_TC_EXPECTED_MIB'] = '1536'
+            $info.EnvironmentVariables['EDEN_NX2_TC_CRITICAL_MIB'] = '2304'
+            Note "P$seat texture-cache test: expected 1536 MiB, critical 2304 MiB"
+        }
+'@
+    $updated = $updated.Insert($seatFlags.Match($updated).Index,
+        $launchFlags.Replace("`r`n", "`n").Replace("`n", $newline) + $newline)
+
+    $tokens = $null
+    $errors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseInput($updated, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw "The updated SDS launcher did not parse. $($errors[0].Message)" }
+
+    $tag = (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6)
+    $backupDir = Join-Path $rootPath "SDS-backups\Eglantine-Matched-Room\$tag-TextureCache"
+    $backup = Join-Path $backupDir 'Launch-Eglantine.ps1'
+    $stage = "$launcher.$tag.tmp"
+    try {
+        $null = New-Item -ItemType Directory -Path $backupDir -Force
+        $bytes = [IO.File]::ReadAllBytes($launcher)
+        $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
+        if ([IO.File]::ReadAllText($launcher, $utf8) -cne $source) {
+            throw 'The SDS launcher changed during setup. Retry the texture-cache toggle.'
+        }
+        [IO.File]::WriteAllText($stage, $updated, [Text.UTF8Encoding]::new($bom, $true))
+        [IO.File]::Replace($stage, $launcher, $backup)
+        Write-Host "Launcher backup: $backup"
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force }
+    }
+}
+
 $keys = @($options.Keys)
 while ($true) {
     $settings = Read-SdsSettings
@@ -141,7 +191,7 @@ while ($true) {
     Write-Host 'V  Graphics presets and NVN cache budget'
     Write-Host 'S  Startup presets and worker counts'
     $sessionBuild = Select-String -LiteralPath $launcher -SimpleMatch '# SDS session performance v3' -Quiet
-    $sessionKeys = [ordered]@{C='RamSavers'; D='LowLatency'; W='WarmShaders'; T='RollingLogs'}
+    $sessionKeys = [ordered]@{C='RamSavers'; U='TextureCacheTest'; D='LowLatency'; W='WarmShaders'; T='RollingLogs'}
     if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS Auto graphics v4' -Quiet) {
         $sessionKeys['K'] = 'MkwAutoFps'
         $sessionKeys['J'] = 'NvidiaDlss'
@@ -199,6 +249,9 @@ while ($true) {
             $settings[$key] = !$settings[$key]
             if ($settings[$key] -and $key -eq 'GentleEviction') { $settings.PressureEviction = $false }
             if ($settings[$key] -and $key -eq 'PressureEviction') { $settings.GentleEviction = $false }
+            if ($key -eq 'TextureCacheTest' -and $settings[$key]) {
+                Add-TextureCacheTestToLauncher
+            }
             Save-SdsSettings $settings
         }
     } catch {
