@@ -21,6 +21,11 @@ SCENE_NAME_SLOTS = {
 }
 MAX_SEGMENT_SIZE = 128 * 1024 * 1024
 R_AARCH64_RELATIVE = 1027
+DT_RELA, DT_RELASZ, DT_RELAENT = 7, 8, 9
+DT_RELRSZ, DT_RELR, DT_RELRENT = 35, 36, 37
+GUEST_PAGE_SIZE = 4096
+STUB_SIZE = 16  # call landing pad, SVC, direct branch to original, padding
+
 
 
 def expand_lz4(payload, expected_size):
@@ -126,19 +131,48 @@ def inspect(path):
     else:
         raise ValueError("Unterminated MOD0 dynamic table")
 
-    if not all(k in dynamic for k in (7, 8, 9)):
-        raise ValueError("Module has no supported DT_RELA table")
-    rela, size, stride = (dynamic[k] for k in (7, 8, 9))
-    if stride != 24 or size % stride or size > MAX_SEGMENT_SIZE:
-        raise ValueError("Unsupported relocation table layout")
     wanted = {FRAME_SLOT, *(slot + 80 for slot in SCENE_NAME_SLOTS.values())}
     targets = {}
-    for offset in range(rela, rela + size, stride):
-        address, info, addend = read(offset, "<QQq")
-        if address in wanted and info == R_AARCH64_RELATIVE:
-            if address in targets:
-                raise ValueError(f"Duplicate relocation for slot 0x{address:x}")
-            targets[address] = addend
+    kinds = {}
+
+    def add_target(slot, target, kind):
+        if slot not in wanted:
+            return
+        if slot in targets:
+            raise ValueError(f"Duplicate relocation for slot 0x{slot:x}")
+        targets[slot] = target
+        kinds[slot] = kind
+
+    if DT_RELA in dynamic:
+        rela, size, stride = (dynamic.get(k, 0) for k in (DT_RELA, DT_RELASZ, DT_RELAENT))
+        if stride != 24 or size % stride or size > MAX_SEGMENT_SIZE:
+            raise ValueError("Unsupported RELA table layout")
+        for offset in range(rela, rela + size, stride):
+            address, info, addend = read(offset, "<QQq")
+            if info == R_AARCH64_RELATIVE:
+                add_target(address, addend, "RELA")
+
+    if DT_RELR in dynamic:
+        relr, size, stride = (dynamic.get(k, 0) for k in (DT_RELR, DT_RELRSZ, DT_RELRENT))
+        if stride != 8 or size % stride or size > MAX_SEGMENT_SIZE:
+            raise ValueError("Unsupported RELR table layout")
+        base = None
+        for offset in range(relr, relr + size, stride):
+            word = read(offset, "<Q")[0]
+            if not word & 1:
+                if word % 8:
+                    raise ValueError("Unaligned RELR address")
+                if word in wanted:
+                    add_target(word, read(word, "<Q")[0], "RELR")
+                base = word + 8
+            else:
+                if base is None:
+                    raise ValueError("RELR bitmap appeared before its base")
+                for address in wanted:
+                    delta = address - base
+                    if 0 <= delta < 63 * 8 and delta % 8 == 0 and word & (2 << (delta // 8)):
+                        add_target(address, read(address, "<Q")[0], "RELR")
+                base += 63 * 8
 
     scenes = {}
     for name, slot in SCENE_NAME_SLOTS.items():
@@ -146,6 +180,7 @@ def inspect(path):
         scenes[name] = {
             "module_target": None if target is None else f"0x{target:x}",
             "executable": target is not None and executable(target),
+            "relocation": kinds.get(slot + 80),
         }
     groups = {}
     for name, value in scenes.items():
@@ -156,10 +191,32 @@ def inspect(path):
     mode_word = read(MODE_LOAD, "<I")[0]
     frame_matches = targets.get(FRAME_SLOT) == FRAME_UPDATE and executable(FRAME_UPDATE)
     mode_matches = mode_word == 0xB9421268
+    # Report eligibility only. The probe neither writes stubs nor changes the NSO.
+    text_end = text_base + len(text)
+    first_stub = (text_end + STUB_SIZE - 1) & ~(STUB_SIZE - 1)
+    page_end = (text_end + GUEST_PAGE_SIZE - 1) & ~(GUEST_PAGE_SIZE - 1)
+    following = min((base for base, _ in segments[1:] if base >= text_end), default=text_end)
+    stub_bytes = (1 + len(scenes)) * STUB_SIZE
+    available = max(0, min(page_end, following) - first_stub)
+    all_packed = wanted == set(targets) and all(kind == "RELR" for kind in kinds.values())
+    all_reachable = len(targets) == len(wanted) and all(
+        executable(target) and abs(target - first_stub) + stub_bytes < 1 << 27
+        for target in targets.values()
+    )
     return {
         "build_id": build_id,
         "status": "metadata_checked",
         "frame_update_slot_matches": frame_matches,
+        "frame_update_relocation": kinds.get(FRAME_SLOT),
+        "callback_plan": {
+            "text_page_tail_available_bytes": available,
+            "first_stub_module_offset": f"0x{first_stub:x}",
+            "stub_bytes_needed": stub_bytes,
+            "all_slots_use_packed_relative_relocations": all_packed,
+            "eligible_for_slot_specific_tail_stubs": (
+                frame_matches and mode_matches and all_packed and all_reachable and available >= stub_bytes
+            ),
+        },
         "original_mode_load_matches": mode_matches,
         "scene_enter_slots": scenes,
         "scene_targets_shared_by_multiple_nodes": aliases,

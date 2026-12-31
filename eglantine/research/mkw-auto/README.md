@@ -60,3 +60,13 @@ timing remains in effect on the way into and out of a race:
     ./race_pacing_probe
 
 This does not launch Eglantine or exercise the guest callback.
+
+The matching loose 1.8.0 main uses packed `DT_RELR` relocations for these
+slots. The checker verifies the frame-update slot, the original mode-load
+instruction, all 15 named scene-entry slots, and the executable text-page
+tail. It reports addresses and eligibility only. The loader-side plan is
+one separately identified stub per slot, pointing back to the original
+function with its arguments and return address intact. The callback must
+validate the issuing process, exact instruction address, and function
+identity before touching timing. Integration must also check page mapping,
+BTI behavior, and input/simulation timing with both linked seats.
