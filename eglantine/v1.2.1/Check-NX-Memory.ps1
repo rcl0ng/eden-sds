@@ -1,6 +1,9 @@
-param([string]$Root = 'D:\RetroBatLink')
+param(
+    [string]$Root = 'D:\RetroBatLink',
+    [string]$ReportPath = (Join-Path $PSScriptRoot ('SDS-Memory-{0}.txt' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))),
+    [switch]$Quiet
+)
 $ErrorActionPreference = 'Stop'
-$reportPath = Join-Path $PSScriptRoot ('SDS-Memory-{0}.txt' -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $report = & {
     'SDS memory snapshot at {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')
     $memory = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
@@ -65,5 +68,7 @@ $report = & {
     }
 }
 $report | Set-Content -LiteralPath $reportPath -Encoding UTF8
-$report | Write-Host
-Write-Host "Saved: $reportPath"
+if (!$Quiet) {
+    $report | Write-Host
+    Write-Host "Saved: $reportPath"
+}

@@ -134,6 +134,8 @@ while ($true) {
     Write-Host 'V  Graphics presets and NVN cache budget'
     Write-Host 'S  Startup presets and worker counts'
     Write-Host 'M  Capture a memory snapshot'
+    Write-Host 'L  Collect latest logs and memory into one ZIP'
+    Write-Host 'X  Force-quit SDS and its Eglantine processes'
     Write-Host 'Q  Quit'
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($choice -eq 'Q') { break }
@@ -143,18 +145,21 @@ while ($true) {
         'V' { 'NX-Graphics-Tests.ps1' }
         'S' { 'Multi-Instance-Tests.ps1' }
         'M' { 'Check-NX-Memory.ps1' }
+        'L' { 'SDS-Diagnostics.ps1' }
+        'X' { 'SDS-Diagnostics.ps1' }
     }
     if ($helper) {
         $extra = @{}
         if ($choice -in 'A','B') {
             $extra.Action = if ($choice -eq 'A') { 'Odin' } else { 'Magmi' }
         }
+        if ($choice -eq 'X') { $extra.Action = 'ForceQuit' }
         try { & (Join-Path $PSScriptRoot $helper) -Root $rootPath @extra }
         catch { Write-Warning $_.Exception.Message }
         continue
     }
     if ($choice -notmatch '^(?:[1-9RFG]|10)$') {
-        Write-Host 'Choose 1-10, A, B, R, F, G, V, S, M, or Q.'
+        Write-Host 'Choose 1-10, A, B, R, F, G, V, S, M, L, X, or Q.'
         continue
     }
     $lock = $null

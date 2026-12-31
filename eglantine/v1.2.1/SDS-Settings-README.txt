@@ -36,3 +36,13 @@ Snapshot files go beside the extracted picker. The graphics and startup
 tools retain their usual backups under D:\RetroBatLink\SDS-backups.
 They can be used with both game windows closed. Memory snapshots can be
 taken during gameplay.
+
+L collects a fresh memory snapshot, recent logs for each seat, the latest
+session traces (including the matched-room log when present), and launcher.log.
+The ZIP is saved under SDS-Diagnostics next to the settings picker. Use L
+during the slowdown when possible. Collection.txt lists missing files and
+timestamps. The archive can contain local paths and game or player names.
+
+X lists matching SDS processes and asks for YES before force-quitting.
+This disconnects both streams and can interrupt saves. It targets Sunshine
+Dual Screen, the two SDS Eglantine paths, and the legacy SDS room path.
