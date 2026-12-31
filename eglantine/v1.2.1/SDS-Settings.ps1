@@ -27,6 +27,9 @@ $options = [ordered]@{
     LowLatency = 'Limit intermediate Vulkan presentation to two frames'
     WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
     RollingLogs = 'Record rolling RAM, page reads and GPU memory'
+    MkwAutoFps = 'Mario Kart World 1.8.0 linked race Auto 60/30/20/15'
+    NvidiaDlss = 'Request NVIDIA DLSS where temporal inputs are available'
+    NvidiaReflex = 'Request NVIDIA Reflex render pacing'
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
@@ -139,6 +142,11 @@ while ($true) {
     Write-Host 'S  Startup presets and worker counts'
     $sessionBuild = Select-String -LiteralPath $launcher -SimpleMatch '# SDS session performance v3' -Quiet
     $sessionKeys = [ordered]@{C='RamSavers'; D='LowLatency'; W='WarmShaders'; T='RollingLogs'}
+    if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS Auto graphics v4' -Quiet) {
+        $sessionKeys['K'] = 'MkwAutoFps'
+        $sessionKeys['J'] = 'NvidiaDlss'
+        $sessionKeys['N'] = 'NvidiaReflex'
+    }
     if ($sessionBuild) {
         foreach ($entry in $sessionKeys.GetEnumerator()) {
             $status = if ($settings[$entry.Value]) { 'ON' } else { 'OFF' }

@@ -169,7 +169,7 @@ function ConvertTo-MatchedSdsLauncher([string]$Source) {
 }
 
 function Add-SdsSessionPerformance([string]$Source) {
-    if ($Source.Contains('# SDS session performance v3')) { return $Source }
+    if ($Source.Contains('# SDS session performance v3')) { return (Add-SdsAutoGraphics $Source) }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $roomLine = '    $room = [Diagnostics.Process]::Start($roomInfo)'
@@ -255,5 +255,35 @@ function Add-SdsSessionPerformance([string]$Source) {
     $text = $text.Replace($tuningLine, $tuningLine + "`n" + $defaults.Replace("`r`n","`n"))
     $text = $text.Replace($flagsLine, $flags.Replace("`r`n","`n") + "`n" + $flagsLine)
     $text = $text.Replace($roomLine, $roomLine + "`n" + $sampler.Replace("`r`n","`n"))
-    return $text.Replace("`n", $newline)
+    return (Add-SdsAutoGraphics ($text.Replace("`n", $newline)))
+}
+
+
+function Add-SdsAutoGraphics([string]$Source) {
+    if ($Source.Contains('# SDS Auto graphics v4')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $settings = '    RollingLogs = $false'
+    $flags = "        " + '$info.EnvironmentVariables[''SDS_RAM_SAVERS''] = [string][int]$sdsTuning.RamSavers'
+    foreach ($anchor in $settings,$flags) {
+        $first = $text.IndexOf($anchor,[StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $text.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+            throw "Cannot safely add SDS Auto and graphics options. Check this line: $anchor"
+        }
+    }
+    $addedSettings = @'
+    # SDS Auto graphics v4
+    MkwAutoFps = $false
+    NvidiaDlss = $false
+    NvidiaReflex = $false
+'@
+    $addedFlags = @'
+        $info.EnvironmentVariables['SDS_MKW_AUTO_FPS'] = [string][int]$sdsTuning.MkwAutoFps
+        $info.EnvironmentVariables['SDS_ENABLE_DLSS'] = [string][int]$sdsTuning.NvidiaDlss
+        $info.EnvironmentVariables['SDS_ENABLE_REFLEX'] = [string][int]$sdsTuning.NvidiaReflex
+        Note "P$seat Auto=$($sdsTuning.MkwAutoFps) DLSS=$($sdsTuning.NvidiaDlss) Reflex=$($sdsTuning.NvidiaReflex)"
+'@
+    $text = $text.Replace($settings,$settings + "`n" + $addedSettings.Replace("`r`n","`n"))
+    $text = $text.Replace($flags,$addedFlags.Replace("`r`n","`n") + "`n" + $flags)
+    return $text.Replace("`n",$newline)
 }

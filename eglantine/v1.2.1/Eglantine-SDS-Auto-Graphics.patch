@@ -1,0 +1,1315 @@
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 2394899..693edb1 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -8,6 +8,10 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ add_library(core STATIC
++    sds_mkw/fps_auto.c
++    sds_mkw/guest_pacing.cpp
++    sds_mkw/hook_plan.c
++    sds_mkw/race_pacing.c
+     arm/arm_interface.cpp
+     arm/arm_interface.h
+     arm/stall_gate.h
+diff --git a/src/core/arm/dynarmic/arm_dynarmic_64.cpp b/src/core/arm/dynarmic/arm_dynarmic_64.cpp
+index 29aabac..66da782 100644
+--- a/src/core/arm/dynarmic/arm_dynarmic_64.cpp
++++ b/src/core/arm/dynarmic/arm_dynarmic_64.cpp
+@@ -35,6 +35,7 @@
+ #include "core/hle/kernel/svc.h"
+ #include "core/hle/nvn/bridge.h"
+ #include "core/savestate/enabled.h"
++#include "core/sds_mkw/guest_pacing.h"
+ #include "dynarmic/interface/A64/config.h"
+ #include "dynarmic/interface/jit_creation.h"
+ #include "dynarmic/interface/jit_stats.h"
+@@ -253,6 +254,11 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
+ 
+ void DynarmicCallbacks64::CallSVC(u32 svc) {
+ #if defined(ARCHITECTURE_x86_64)
++    if (svc >= 0x9000 && svc < 0x9010 &&
++        SdsMkw::HandleSvc(m_process, m_memory, svc, m_parent.m_jit->GetPC(),
++                          m_parent.m_jit->GetRegister(0), Common::g_wall_clock.GetGuestCNTFRQ())) {
++        return;
++    }
+     if (m_parent.m_scalar_thread && svc >= NvnHle::Thunk::SvcBase &&
+         m_parent.TryScalarSvc(svc)) {
+         return;
+diff --git a/src/core/hle/service/ldn/lan_discovery.cpp b/src/core/hle/service/ldn/lan_discovery.cpp
+index 1f83f52..babe229 100644
+--- a/src/core/hle/service/ldn/lan_discovery.cpp
++++ b/src/core/hle/service/ldn/lan_discovery.cpp
+@@ -11,6 +11,7 @@
+ #include "common/random.h"
+ #include "core/internal_network/network.h"
+ #include "core/internal_network/network_interface.h"
++#include "core/sds_mkw/guest_pacing.h"
+ 
+ namespace Service::LDN {
+ 
+@@ -80,6 +81,7 @@ State LANDiscovery::GetState() const {
+ 
+ void LANDiscovery::SetState(State new_state) {
+     state = new_state;
++    Core::SdsMkw::SetWireless(state == State::AccessPointCreated || state == State::StationConnected);
+ }
+ 
+ Result LANDiscovery::GetNetworkInfo(NetworkInfo& out_network) const {
+diff --git a/src/core/loader/nso.cpp b/src/core/loader/nso.cpp
+index cea366d..f95f8d6 100644
+--- a/src/core/loader/nso.cpp
++++ b/src/core/loader/nso.cpp
+@@ -39,6 +39,7 @@
+ #include "core/hle/service/nx2_oot_time.h"
+ #include "core/loader/nso.h"
+ #include "core/memory.h"
++#include "core/sds_mkw/guest_pacing.h"
+ 
+ #ifdef HAS_NCE
+ #include "core/arm/nce/patcher.h"
+@@ -261,8 +262,26 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
+         LOG_INFO(Loader, "SDS matched FPS requested: {} (subject to existing build checks)",
+                  mkw_30 ? "fixed 30 by profile" : "dynamic");
+     }
++    bool sds_auto = false;
++#if defined(ARCHITECTURE_x86_64)
++    if (load_into_process && module_start == 0 && mkw_vulkan &&
++        Common::Sds::Enabled("SDS_MKW_AUTO_FPS")) {
++        const auto& text = nso_header.segments[0];
++        const u32 begin = text.location;
++        const u32 end = begin + text.size;
++        const u32 page_end = PageAlignSize(end);
++        sds_auto = page_end > end && page_end <= nso_header.segments[1].location &&
++                   Core::SdsMkw::Prepare(process, std::span{codeset.memory}, nso_header.build_id,
++                                         load_base, begin, end, page_end);
++        if (sds_auto) {
++            LOG_INFO(Loader, "SDS MKW 1.8.0 Auto installed; waiting for linked race");
++        } else {
++            LOG_WARNING(Loader, "SDS MKW Auto unavailable: build or callback slots differ");
++        }
++    }
++#endif
+     bool mkw_dynamic_fps_patch_applied = false;
+-    if (mkw_main && (mkw_dynamic || mkw_30)) {
++    if (!sds_auto && mkw_main && (mkw_dynamic || mkw_30)) {
+         constexpr u32 ModeLoadInsn = 0xB9421268;
+         const u32 mode = mkw_dynamic ? 0U : 2U;
+         const u32 mode_instruction = 0x52800008U | (mode << 5);
+diff --git a/src/core/sds_mkw/LICENSE.mkw-recomp b/src/core/sds_mkw/LICENSE.mkw-recomp
+new file mode 100644
+index 0000000..dca5a9c
+--- /dev/null
++++ b/src/core/sds_mkw/LICENSE.mkw-recomp
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 Adrià
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/src/core/sds_mkw/fps_auto.c b/src/core/sds_mkw/fps_auto.c
+new file mode 100644
+index 0000000..9d70644
+--- /dev/null
++++ b/src/core/sds_mkw/fps_auto.c
+@@ -0,0 +1,285 @@
++/* From mkw-recomp, commit 6373597e910628d6c7e921213f81198b76bfd4c8.
++ * Copyright (c) 2026 Adrià. Distributed under LICENSE.mkw-recomp.
++ */
++// MKW_FPS=auto: the present interval (1-4 at 60 Hz: 60, 30, 20, 15 fps; in ticks of FpsAuto.hz otherwise, up to the
++// same 15 fps: 8 at 120 Hz) from the time the game measured for each frame (its
++// frame object's [+0x128], game.c). The game's own choice stops at 2: below 30 fps the race ran in slow motion
++// (0.75-0.83x on the Radeon 660M at 36 ms a frame). Its rule (acc += measured - interval * 16.7 ms, capped at
++// +-66.7 ms, interval = acc / 16.7 + 1) taken to 4 would cycle 2, 3, 4 on a steady 36 ms frame, each step undoing the
++// last; so this one has hysteresis: up as soon as the median of the last 8 frames is 8 % past the interval, to the
++// one it fits that way; down only when the median of the last two seconds fits a lower interval with 15 % to spare.
++// Below 30 fps, a timed trial of the next faster interval as well: where the CPU's clock follows its load, a slower
++// interval makes the frames slower and nothing would ever fit the faster one again (#655, below).
++#include <string.h>
++
++#include "fps_auto.h"
++
++#define UP_FRAMES 8
++#define DOWN_MARGIN 0.85   // lat4: race frames of 25-40 ms moved it 2 <-> 3 every few seconds with 0.92 over 1 s
++#define DOWN_SECONDS 2
++#define HOLD_MIN_S 5
++#define HOLD_MAX_S 60
++#define PINGPONG_S 10
++#define UP_MARGIN 1.08   // gp15b: 50-54 ms spikes at interval 3 moved it to 4 one or two times every 5 s
++// A stall: frames past twice what the slowest interval holds (133 ms), which no interval fits (a CPU held at a low
++// clock, a load), after frames that fitted the interval. It moves nothing for up to STALL_MAX_S: mp1/mp2 (Steam Deck,
++// 2 players, interval 3) went to 4 on each stall of 300 ms frames and held it, doubled on each return, so the race ran
++// at 15 fps between them where 20 held at full speed. Longer than that, it is the machine's speed and counts as any
++// frame.
++#define STALL_FACTOR 2.0
++#define STALL_MAX_S 20
++// Trials. #655 (BC-250, RADV, 0.1.15, 1.8.0): with MKW_FPS=30 a race held 28.4-29.8 fps for 8 minutes, the big
++// submission recorded in 17 ms (median); with auto, a heavy stretch took it to 4 and it stayed at 15 fps for minutes,
++// the same submission recorded in 28.6 ms: the CPU, idle most of each 66.7 ms, ran at a lower clock, so no frame
++// fitted 20 fps to come down. Below 30 fps (interval past 2 at 60 Hz), and only once an interval at least as fast as
++// the one tried held HELD_S in this session, the next faster one is tried for TRIAL_S each time the interval has been
++// kept TRIAL_FIRST_S: it stays if its last frames fit it (the rule that moves up), else back, and the wait doubles up
++// to TRIAL_MAX_S; one that held counts as failed too if an up follows within HOLD_MIN_S. A machine that slow from the
++// start never held the faster interval and gets no trials, nor do frames slower than the interval they are at (the
++// CPU busy all of each frame: its clock as high as the load takes it).
++// Measured on --probe-fps's model of #655: 0 -> 100 % of the frames at 30 fps after a heavy stretch; where the faster
++// interval no longer holds, 3 % of the frames on trials in 2 minutes.
++#define HELD_S 5
++#define TRIAL_FIRST_S 10
++#define TRIAL_MAX_S 60
++#define TRIAL_S 1.0   // the clock follows the load within tens of ms; the verdict is on its last 8 frames
++// The trial's first frames pay for the slower interval's idle, not for the tried one: at 20 fps the frame is idle
++// 40 % and the CPU's clock falls, so a trial of 30 begins with frames the ramp makes slow (w4p-5800x, fps_probe.c:
++// 44-47 ms where a held 30 runs 33-36 ms, Windows' balanced plan following the load slower than #655's governor).
++// Their game time is dropped when the grace ends; the loss that fails the trial counts from there.
++#define TRIAL_GRACE_S 0.5
++// Game time. A faster interval is kept while the game runs at full speed: fa886-169-60-1 (26/11/2026, Windows, 16:9
++// at MKW_FPS=60, a 4-race Grand Prix with MKW_FRAME_TRACE) went up on bursts of 18-25 ms frames that the pacer catches
++// up (nvn_api_obj.c pace(): a frame late by under a period keeps its slot chain), so auto would have run at 30 for 30 %
++// of a race whose game time ran at 1.0000x at 60; the race that 60 did not hold ran at 0.970x, its frames mostly
++// fitting 60 and a few a whole period late. So an up needs game time lost (the frames' real time past the game time
++// they advanced, decayed over LOSS_TAU_S) past LOSS_SHARE of it, and that alone moves up one step, counting only the
++// frames run at this interval that a stall does not explain (a hitch of 200 ms frames loses time no interval keeps;
++// with frame generation off the game picks 1 or 2 itself, game.c auto_want, and its own choice's loss is no reason
++// for 20 fps). One frame's part is at most LOSS_FRAME_MS: a single hitch (a shader built, a 1 s freeze, which kept
++// the sum past the threshold for 6 s) does not open it alone, two do. A trial (below) holds only if it loses no game
++// time from TRIAL_GRACE_S on and ends at once when it does: a failed one costs the grace and about LOSS_FRAME_MS,
++// not a second of frames that do not fit (45 ms frames at 2: ~550 ms). median_up (game.c, MKW_FPS_AUTO_LOSS=0 or its
++// A blocks) moves up on the median alone, as before, for an A/B inside one run.
++// Below 30 fps the present interval is forced (game.c auto_want) and an up then holds HOLD_MIN_S. The median of
++// eight frames, or two hitches whose loss is capped at LOSS_FRAME_MS, was enough to cross that line: one 86 ms
++// frame among 19 ms frames locked the present at 50.00 ms for 4.9 s while the CPU's package power fell (CapFrameX,
++// Ryzen 5 3600 + RX 6800, Windows, 11/12/2026). The step past 30 fps now also needs the last DOWN_SECONDS of real
++// periods to miss 30 fps themselves. A stretch that truly runs past 33.3 ms still drops; a hitch does not.
++#define LOSS_TAU_S 2.0
++#define LOSS_SHARE 0.02
++#define LOSS_FRAME_MS 30.0
++
++static double median(const FpsAuto *a, unsigned count) {
++    double v[FPS_AUTO_HIST];
++    unsigned n = count < a->n ? count : a->n;
++    for (unsigned i = 0; i < n; i++) v[i] = a->hist[(a->head + FPS_AUTO_HIST - 1 - i) % FPS_AUTO_HIST];
++    for (unsigned i = 1; i < n; i++)   // insertion sort: at most FPS_AUTO_HIST (120) values
++        for (unsigned j = i; j > 0 && v[j - 1] > v[j]; j--) {
++            double t = v[j];
++            v[j] = v[j - 1], v[j - 1] = t;
++        }
++    return n ? v[n / 2] : 0.0;
++}
++
++// The vsync rate the interval counts in (MKW_LOGIC_HZ), one tick of it, and the slowest interval: 15 fps at any rate
++// (120 Hz: 8), not 4 ticks, which at 120 Hz stopped at 30 fps and ran a 19 fps race at 0.65x (lhz120r)
++static int rate(const FpsAuto *a) { return a->hz > 0 ? a->hz : 60; }
++static double period_ms(const FpsAuto *a) { return 1000.0 / rate(a); }
++static int max_iv(const FpsAuto *a) { return (FPS_AUTO_MAX * rate(a) + 30) / 60; }
++
++static int fitting(const FpsAuto *a, double ms, double margin) {   // the smallest interval a frame of ms fits in
++    int top = max_iv(a);
++    for (int iv = 1; iv < top; iv++)
++        if (ms <= iv * period_ms(a) * margin) return iv;
++    return top;
++}
++
++void fps_auto_reset(FpsAuto *a) {
++    memset(a, 0, sizeof *a);
++    a->iv = 1;
++}
++
++static unsigned frames_of(const FpsAuto *a, double s, int iv) { return (unsigned)(s * rate(a) / iv); }
++
++// The frame's game time lost into both sums (none below zero: a frame the pacer caught up only pays back the one
++// before it), and whether each is past LOSS_SHARE of its window
++static void lose(FpsAuto *a, double real_ms, double game_ms) {
++    if (real_ms <= 0) return;   // the first frame: no period yet
++    if (game_ms < 0) game_ms = a->iv * period_ms(a);   // not known (the probe's model): its interval's
++    double k = real_ms / (LOSS_TAU_S * 1000.0), keep = k < 1 ? 1 - k : 0, lost = real_ms - game_ms;
++    if (lost > LOSS_FRAME_MS) lost = LOSS_FRAME_MS;
++    // a frame no interval holds counts where it is the machine's speed (frames that did not fit before it: 200 ms ones
++    // from the start; or a stall past STALL_MAX_S), not as a stall's first frames: two of 300 ms after runs of 18 ms
++    // frames the pacer catches up opened the threshold before the median of 8 showed the stall
++    int stall = real_ms > max_iv(a) * period_ms(a) * STALL_FACTOR;
++    int here = game_ms > (a->iv - 0.5) * period_ms(a) && game_ms < (a->iv + 0.5) * period_ms(a);
++    a->lost = a->lost * keep + (!stall || !a->fits || a->stall_ms >= STALL_MAX_S * 1000.0 ? lost : 0);
++    a->lost_held = a->lost_held * keep + (here && !stall ? lost : 0);
++    if (a->lost < 0) a->lost = 0;
++    if (a->lost_held < 0) a->lost_held = 0;
++}
++
++// Past LOSS_SHARE of s seconds of game time (LOSS_TAU_S: the steady state; less from zero, a trial: the decayed sum of
++// a steady loss reaches about s (1 - s / 2 tau)), and past one period of the interval: a frame late by less keeps the
++// pacer's slot chain and the next ones can catch it up (at 15 fps a period is 67 ms, past the 40 of the share)
++static int losing_in(const FpsAuto *a, double lost, double s) {
++    double share = LOSS_SHARE * 1000.0 * s * (s < LOSS_TAU_S ? 1 - s / (2 * LOSS_TAU_S) : 1);
++    return lost > share && lost > a->iv * period_ms(a);
++}
++
++static int losing(const FpsAuto *a, double lost) { return losing_in(a, lost, LOSS_TAU_S); }
++
++static void moved(FpsAuto *a) { a->lost = a->lost_held = 0; }   // a new interval: its own game time from here
++
++// The slowest interval the caller uses now (game.c: 30 fps out of a race; 0 none). Over it the interval goes back to
++// it: game.c capped only what it wrote, so a load's long frames took the controller to 3 and the race began at 20 fps
++// (fal-219-2, 26/11/2026). A change starts the game time lost over: a load's frames are not the race's.
++void fps_auto_cap(FpsAuto *a, int cap) {
++    if (cap == a->cap) return;
++    a->cap = cap;
++    moved(a);
++    if (cap && a->iv > cap) a->iv = cap, a->since = 0, a->hold = 0, a->downed = 0, a->trial = 0, a->trial_wait = 0;
++}
++
++static int top(const FpsAuto *a) { return a->cap && a->cap < max_iv(a) ? a->cap : max_iv(a); }
++
++// The frame's part of a trial: 1 while one is under way (the rules that move the interval wait for its end).
++static int trial_step(FpsAuto *a, double v) {
++    int slow = 2 * rate(a) / 60;   // 30 fps in ticks: trials only below it
++    if (a->since >= frames_of(a, HELD_S, a->iv) && a->iv < 32) a->held |= 1u << a->iv;
++    if (a->trial) {
++        unsigned post = frames_of(a, TRIAL_S - TRIAL_GRACE_S, a->iv);   // the frames after the ramp's grace
++        if (a->trial == post) moved(a);   // the grace ends: the ramp's game time is not the trial's
++        // past what the trial may lose from the grace on: it failed, at once
++        int lost = a->trial <= post && losing_in(a, a->lost, TRIAL_S - TRIAL_GRACE_S);
++        if (--a->trial && !lost) return 1;
++        if (!lost && a->trial == 0 && fitting(a, v, UP_MARGIN) <= a->iv) {
++            a->trial_ok = 1;   // it holds, unless an up undoes it within HOLD_MIN_S (fps_auto_step)
++        } else {
++            a->iv = a->trial_from, a->trial = 0;
++            a->trial_s = a->trial_s * 2 > TRIAL_MAX_S ? TRIAL_MAX_S : a->trial_s * 2;
++            moved(a);
++        }
++        a->since = 0, a->downed = 0, a->hold = 0;
++        a->trial_wait = frames_of(a, a->trial_s, a->iv);
++        return 1;
++    }
++    // (nothing as fast as iv - 1 ever held; or frames past this interval too: the CPU is busy all of each frame, so its
++    // clock is already as high as the load takes it). Trials of 60 from 30 as well, with frame generation on, left the
++    // race's time at 30 as it was (fta-219-1/2, 26/11/2026, two Grand Prix with the A/B blocks one way and the other:
++    // -0.05 points, the scenes' part 7.4) for 0.9 more changes a minute: in the game the rule that comes down left 30
++    // within 10 s in 6 of 11 stretches, sooner than a closed loop on frames recorded at 60 had it
++    if (a->iv <= slow || a->iv >= 32 || !(a->held & ((1u << a->iv) - 1)) || v > a->iv * period_ms(a) * UP_MARGIN)
++        return 0;
++    if (!a->trial_s) a->trial_s = TRIAL_FIRST_S;
++    if (!a->trial_wait) a->trial_wait = frames_of(a, a->trial_s, a->iv);
++    if (--a->trial_wait) return 0;
++    a->trial_from = a->iv--, a->since = 0, a->downed = 0;
++    moved(a);
++    a->trial = frames_of(a, TRIAL_S, a->iv);
++    return 1;
++}
++
++static double median_last_real(const FpsAuto *a, unsigned count) {   // the newest `count` real periods
++    double v[FPS_AUTO_HIST];
++    unsigned n = a->n_real < FPS_AUTO_HIST ? a->n_real : FPS_AUTO_HIST;
++    if (count < n) n = count;
++    for (unsigned i = 0; i < n; i++) v[i] = a->real[(a->n_real - 1 - i) % FPS_AUTO_HIST];
++    for (unsigned i = 1; i < n; i++)
++        for (unsigned j = i; j > 0 && v[j - 1] > v[j]; j--) {
++            double t = v[j];
++            v[j] = v[j - 1], v[j - 1] = t;
++        }
++    return n ? v[n / 2] : 0.0;
++}
++
++// The newest real periods that cover window_ms (at least UP_FRAMES once that many exist). covered: the sum reached
++// the window, so a short run at the start is not treated as two seconds of the machine's speed.
++static unsigned recent_real_count(const FpsAuto *a, double window_ms, int *covered) {
++    unsigned avail = a->n_real < FPS_AUTO_HIST ? a->n_real : FPS_AUTO_HIST;
++    unsigned take = 0;
++    double sum = 0;
++    for (unsigned i = 0; i < avail; i++) {
++        double ms = a->real[(a->n_real - 1 - i) % FPS_AUTO_HIST];
++        if (ms <= 0) continue;
++        sum += ms;
++        take++;
++        if (take >= UP_FRAMES && sum >= window_ms) {
++            *covered = 1;
++            return take;
++        }
++    }
++    *covered = sum >= window_ms;
++    return take;
++}
++
++// measured_ms: the game's own measure of the frame; real_ms: the time since the last frame began (0 unknown); game_ms:
++// the game time it advanced (0: its interval's). Up on the larger of the first two, once game time is lost: the game's
++// measure can stay under the real period (lat5: 3 -> 1 on 8.7 ms frames before the start, then the race at 0.79x at
++// interval 1). Down one step at a time; after an up, no down for hold_s seconds, doubled (to 60) when the up undid a
++// down of the last 10 s.
++int fps_auto_step(FpsAuto *a, double measured_ms, double real_ms, double game_ms) {
++    lose(a, real_ms, game_ms);   // at the interval the frame ran at, before anything moves it
++    a->hist[a->head] = measured_ms;
++    a->head = (a->head + 1) % FPS_AUTO_HIST;
++    a->real[a->n_real++ % FPS_AUTO_HIST] = real_ms;
++    if (a->n < FPS_AUTO_HIST) a->n++;
++    a->since++;
++    if (a->hold) a->hold--;
++    if (!a->hold_s) a->hold_s = HOLD_MIN_S;
++    double v = 0;
++    if (a->n >= UP_FRAMES) {
++        double m = median(a, UP_FRAMES), r = a->n_real >= UP_FRAMES ? median_last_real(a, UP_FRAMES) : 0;
++        v = m > r ? m : r;
++    }
++    // a trial that held HOLD_MIN_S without an up: the next one from here starts over at the first wait. An up before
++    // counts it failed: 34 +- 3 ms frames passed a 1 s trial of 30 and lost time 2 s later, and with each trial held
++    // the next came 10 s on (7.7 changes a minute; 3.7 so). PINGPONG_S was too long: a scene 10 s at 29 ms, 10 at 38
++    // took the up into the slower stretch for the trial's failure and held 20 fps 73 % of the time (50 so).
++    if (a->trial_ok && a->since >= frames_of(a, HOLD_MIN_S, a->iv)) a->trial_ok = 0, a->trial_s = TRIAL_FIRST_S;
++    int at = a->iv;
++    if (trial_step(a, v)) return a->iv;
++    if (a->iv != at) return a->iv;
++    if (a->since >= UP_FRAMES && a->n >= UP_FRAMES) {
++        int stalled = a->fits && v > max_iv(a) * period_ms(a) * STALL_FACTOR;
++        a->stall_ms = stalled ? a->stall_ms + (real_ms > measured_ms ? real_ms : measured_ms) : 0;
++        int up = stalled && a->stall_ms < STALL_MAX_S * 1000.0 ? a->iv : fitting(a, v, UP_MARGIN);
++        if (up > top(a)) up = top(a);
++        // fitted: by the median, or by game time where a median past the interval loses none (the pacer's bursts),
++        // so a stall then still gets its allowance instead of going to the slowest interval at once
++        if (!stalled) a->fits = up <= a->iv || (!a->median_up && !losing(a, a->lost_held));
++        // frames that fit, a few a whole period late (fa886-169-60-1's slowest race): one step
++        if (!a->median_up && !stalled && up <= a->iv && a->iv < top(a) && losing(a, a->lost_held)) up = a->iv + 1;
++        // 30 fps is still the game's own choice (auto_want). Forcing 20 or 15 waits out HOLD_MIN_S, so it takes
++        // the last DOWN_SECONDS of real periods missing 30 fps, not eight frames and not two capped hitches.
++        int slow = 2 * rate(a) / 60;
++        if (!stalled && up > slow && a->iv <= slow) {
++            int covered = 0;
++            unsigned take = recent_real_count(a, DOWN_SECONDS * 1000.0, &covered);
++            if (covered && median_last_real(a, take) <= slow * period_ms(a)) up = slow;
++        }
++        if (up > a->iv && (a->median_up || losing(a, a->lost))) {
++            int undid_down = a->downed && a->since < (unsigned)(PINGPONG_S * rate(a) / a->iv);
++            if (a->trial_ok) {   // the trial that held did not: as one that failed, and the hold doubles
++                a->trial_ok = 0, undid_down = 1;
++                a->trial_s = a->trial_s * 2 > TRIAL_MAX_S ? TRIAL_MAX_S : a->trial_s * 2;
++            }
++            a->hold_s = undid_down ? (a->hold_s * 2 > HOLD_MAX_S ? HOLD_MAX_S : a->hold_s * 2) : HOLD_MIN_S;
++            a->iv = up, a->since = 0, a->downed = 0, a->trial_wait = 0;
++            a->hold = (unsigned)(a->hold_s * rate(a) / a->iv);
++            moved(a);
++            return a->iv;
++        }
++    }
++    // two seconds of frames at this interval, as many as the history keeps: past it (144 Hz at 2, 240 Hz under 4) a
++    // window the history never fills held the interval for good
++    unsigned window = DOWN_SECONDS * (unsigned)rate(a) / (unsigned)a->iv;
++    if (window > FPS_AUTO_HIST) window = FPS_AUTO_HIST;
++    if (a->iv > 1 && !a->hold && a->since >= window && a->n >= window) {
++        // one step at a time: the game's measure can be far under the frame's real cost (lat6: 9 ms at interval 4,
++        // 66 ms frames), so a step down is a trial the real period confirms or undoes within 8 frames
++        if (fitting(a, median(a, window), DOWN_MARGIN) < a->iv) a->iv--, a->since = 0, a->downed = 1, moved(a);
++    }
++    return a->iv;
++}
+diff --git a/src/core/sds_mkw/fps_auto.h b/src/core/sds_mkw/fps_auto.h
+new file mode 100644
+index 0000000..0c4de3a
+--- /dev/null
++++ b/src/core/sds_mkw/fps_auto.h
+@@ -0,0 +1,40 @@
++/* Frame-rate controller declarations derived from mkw-recomp.
++ * Copyright (c) 2026 Adrià. Distributed under LICENSE.mkw-recomp.
++ */
++#ifndef SDS_MKW_FPS_AUTO_H
++#define SDS_MKW_FPS_AUTO_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define FPS_AUTO_MAX 4
++#define FPS_AUTO_HIST 120
++typedef struct {
++    double hist[FPS_AUTO_HIST], real[FPS_AUTO_HIST];   // real: one period per frame, newest at n_real-1
++    unsigned head, n, since, n_real, hold, hold_s;
++    int iv, downed;
++    double stall_ms;   // how long the frames have been slower than any interval holds (fps_auto.c)
++    int fits;          // the last frames before it fitted the interval
++    int hz;            // the vsync rate the interval counts in, 0: 60 (set after fps_auto_reset)
++    // trials toward a faster interval below 30 fps (fps_auto.c): the intervals that held HELD_S, frames left of the
++    // trial under way (from: the interval it left), frames until the next one and its wait in seconds
++    unsigned held, trial, trial_wait;
++    int trial_from, trial_ok;   // trial_ok: one held, not yet HOLD_MIN_S without an up
++    double trial_s;
++    // game time the frames lost (real time past it), decayed over about two seconds: all frames, and those run at this
++    // interval that a stall does not explain (fps_auto.c)
++    double lost, lost_held;
++    int cap;         // the slowest interval the caller uses now, 0: none (fps_auto_cap)
++    int median_up;   // 1: up on the median alone, without the game time lost (the rule before it; set by the caller)
++} FpsAuto;
++void fps_auto_reset(FpsAuto *a);   // interval 1, no history
++void fps_auto_cap(FpsAuto *a, int cap);   // the slowest interval in use now (out of a race: 30 fps), 0 none
++// A frame's game measure, real period and game time (below 0: not known, its interval's) in, the interval to use out
++int fps_auto_step(FpsAuto *a, double measured_ms, double real_ms, double game_ms);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/core/sds_mkw/guest_pacing.cpp b/src/core/sds_mkw/guest_pacing.cpp
+new file mode 100644
+index 0000000..4d6e72a
+--- /dev/null
++++ b/src/core/sds_mkw/guest_pacing.cpp
+@@ -0,0 +1,281 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "core/sds_mkw/guest_pacing.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstring>
++#include <limits>
++#include <mutex>
++
++#include "common/logging.h"
++#include "core/memory.h"
++#include "core/sds_mkw/version_180.h"
++
++extern "C" {
++#include "core/sds_mkw/hook_plan.h"
++#include "core/sds_mkw/race_pacing.h"
++}
++
++namespace Core::SdsMkw {
++namespace {
++using Clock = std::chrono::steady_clock;
++using Milliseconds = std::chrono::duration<double, std::milli>;
++std::mutex pacing_mutex;
++std::atomic<const Kernel::KProcess*> installed_process{};
++std::atomic_bool wireless{};
++std::atomic_bool wireless_session_changed{};
++MkwHookPlan hooks{};
++MkwRacePacing pacing{};
++u64 module_base{};
++u64 altered_object{};
++u32 original_fixed{};
++Clock::time_point last_frame{};
++Clock::time_point report_start{};
++u32 last_game_clock{};
++u32 report_game_clock{};
++int last_interval{};
++
++template <typename T>
++bool Read(std::span<const u8> image, u64 address, T& value) {
++    if (address > image.size() || sizeof(T) > image.size() - address) {
++        return false;
++    }
++    std::memcpy(&value, image.data() + address, sizeof(T));
++    return true;
++}
++
++bool HasPackedSlots(std::span<const u8> image, u32 text_start) {
++    u32 mod_offset{}, magic{};
++    s32 dynamic_offset{};
++    if (!Read(image, u64{text_start} + 4, mod_offset)) {
++        return false;
++    }
++    const u64 mod = u64{text_start} + mod_offset;
++    if (!Read(image, mod, magic) || magic != 0x30444f4d ||
++        !Read(image, mod + 4, dynamic_offset) || dynamic_offset < 0) {
++        return false;
++    }
++    u64 relr{}, size{}, stride{};
++    bool found_end = false;
++    for (size_t i = 0; i < 1024; ++i) {
++        u64 tag{}, value{};
++        const u64 entry = mod + static_cast<u32>(dynamic_offset) + i * 16;
++        if (!Read(image, entry, tag) || !Read(image, entry + 8, value)) {
++            return false;
++        }
++        if (tag == 0) {
++            found_end = true;
++            break;
++        }
++        if (tag == 35) size = value;
++        if (tag == 36) relr = value;
++        if (tag == 37) stride = value;
++    }
++    if (!found_end || stride != 8 || size % stride || relr > image.size() ||
++        size > image.size() - relr) {
++        return false;
++    }
++    std::array<bool, MKW_HOOK_COUNT> seen{};
++    u64 base{};
++    for (u64 offset = 0; offset < size; offset += 8) {
++        u64 item{};
++        if (!Read(image, relr + offset, item)) return false;
++        if ((item & 1) == 0) {
++            if (item % 8 != 0 || item > image.size()) return false;
++            for (size_t i = 0; i < seen.size(); ++i) {
++                if (Version180::Slots[i] == item) seen[i] = true;
++            }
++            base = item + 8;
++        } else {
++            if (base == 0 || base > image.size() + 8) return false;
++            for (size_t i = 0; i < seen.size(); ++i) {
++                const u64 slot = Version180::Slots[i];
++                if (slot >= base && slot - base < 63 * 8 && (slot - base) % 8 == 0 &&
++                    (item & (u64{2} << ((slot - base) / 8))) != 0) {
++                    seen[i] = true;
++                }
++            }
++            base += 63 * 8;
++        }
++    }
++    return std::ranges::all_of(seen, [](bool value) { return value; });
++}
++
++void ResetFrameHistory() {
++    last_frame = {};
++    report_start = {};
++    last_interval = 0;
++}
++
++void HandleScene(size_t index) {
++    const bool was_racing = pacing.racing;
++    switch (index) {
++    case 1: mkw_race_pacing_event(&pacing, MKW_RACE_PREPARE); break;
++    case 2:
++    case 3: mkw_race_pacing_event(&pacing, MKW_RACE_INTRO); break;
++    case 4: mkw_race_pacing_event(&pacing, MKW_RACE_COUNTDOWN); break;
++    case 5:
++    case 6:
++    case 7:
++    case 9:
++    case 12:
++    case 13:
++    case 14: mkw_race_pacing_event(&pacing, MKW_RACE_FINISH); break;
++    case 8:
++    case 11: mkw_race_pacing_event(&pacing, MKW_RACE_MENU); break;
++    case 10: mkw_race_pacing_event(&pacing, MKW_RACE_TIME_TRIAL); break;
++    default: break;
++    }
++    if (was_racing != pacing.racing) {
++        ResetFrameHistory();
++        LOG_INFO(Core_ARM, "SDS MKW race pacing {} (scene slot {})",
++                 pacing.racing ? "active" : "inactive", index);
++    }
++}
++
++void UpdateFrame(Memory::Memory& memory, u64 object, u64 frequency) {
++    constexpr u64 MeasuredOffset = 0x128;
++    constexpr u64 FixedOffset = 0x210;
++    constexpr u64 IntervalOffset = 0x214;
++    if (!object || object > std::numeric_limits<u64>::max() - 0x218 ||
++        !memory.IsValidVirtualAddressRange(object + FixedOffset, 8)) {
++        return;
++    }
++
++    // A previous frame temporarily forced the fields in this same object.
++    // Restore the original mode before picking the next frame's interval.
++    if (altered_object == object) {
++        memory.Write32(object + FixedOffset, original_fixed);
++    }
++    altered_object = 0;
++    if (!pacing.racing || frequency == 0 ||
++        !memory.IsValidVirtualAddressRange(object + MeasuredOffset, 8) ||
++        !memory.IsValidVirtualAddressRange(module_base + Version180::GameClock, 4)) {
++        ResetFrameHistory();
++        return;
++    }
++
++    const auto now = Clock::now();
++    const auto game_clock = memory.Read32(module_base + Version180::GameClock);
++    if (last_frame == Clock::time_point{}) {
++        report_start = last_frame = now;
++        report_game_clock = last_game_clock = game_clock;
++        return;
++    }
++
++    const double real = Milliseconds(now - last_frame).count();
++    const double game = u32(game_clock - last_game_clock) * (1000.0 / 60.0);
++    const s64 measured_ticks = static_cast<s64>(memory.Read64(object + MeasuredOffset));
++    const double measured = measured_ticks * (1000.0 / static_cast<double>(frequency));
++    last_frame = now;
++    last_game_clock = game_clock;
++    // A reset/rebase in the game clock must not be treated as spare capacity.
++    if (game > 1000 || real <= 0) {
++        fps_auto_reset(&pacing.controller);
++        ResetFrameHistory();
++        return;
++    }
++    const int interval = mkw_race_pacing_interval(&pacing, measured, real, game);
++    if (interval != 0) {
++        original_fixed = memory.Read32(object + FixedOffset);
++        memory.Write32(object + FixedOffset, static_cast<u32>(interval));
++        memory.Write32(object + IntervalOffset, static_cast<u32>(interval));
++        altered_object = object;
++        if (interval != last_interval) {
++            LOG_INFO(Core_ARM, "SDS MKW Auto target {} FPS, real frame {:.1f} ms, guest step {:.1f} ms",
++                     60 / interval, real, game);
++            last_interval = interval;
++        }
++    }
++    const double window_ms = Milliseconds(now - report_start).count();
++    if (window_ms >= 5000) {
++        const double speed = u32(game_clock - report_game_clock) * (1000.0 / 60.0) / window_ms;
++        LOG_INFO(Core_ARM, "SDS MKW linked race game speed {:.3f}x over {:.1f} s", speed,
++                 window_ms / 1000.0);
++        report_start = now;
++        report_game_clock = game_clock;
++    }
++}
++} // namespace
++
++bool Prepare(Kernel::KProcess& process, std::span<u8> image, std::span<const u8> build_id,
++             u64 base, u32 text_start, u32 text_end, u32 padding_end) {
++    if (!std::ranges::equal(build_id, Version180::BuildId) || text_end > padding_end ||
++        padding_end > image.size() || image.size() <= Version180::GameClock + 4 ||
++        !std::ranges::all_of(image.subspan(text_end, padding_end - text_end),
++                             [](u8 byte) { return byte == 0; }) ||
++        !HasPackedSlots(image, text_start)) {
++        return false;
++    }
++
++    u32 mode{};
++    if (!Read(image, Version180::ModeSite, mode) || mode != Version180::ModeLoad) return false;
++    for (size_t i = 0; i < Version180::Slots.size(); ++i) {
++        u64 original{};
++        if (!Read(image, Version180::Slots[i], original) || original != Version180::Targets[i]) {
++            return false;
++        }
++    }
++
++    MkwHookPlan plan{};
++    if (!mkw_make_hook_plan(text_start, text_end, padding_end, Version180::Slots.data(),
++                            Version180::Targets.data(), &plan)) {
++        return false;
++    }
++    std::scoped_lock lock{pacing_mutex};
++    installed_process.store(nullptr, std::memory_order_release);
++    for (const auto& hook : plan.hooks) {
++        std::memcpy(image.data() + hook.stub_offset, hook.instructions, sizeof(hook.instructions));
++        const u64 stub = hook.stub_offset;
++        std::memcpy(image.data() + hook.slot_offset, &stub, sizeof(stub));
++    }
++    hooks = plan;
++    module_base = base;
++    altered_object = 0;
++    wireless.store(false, std::memory_order_relaxed);
++    wireless_session_changed.store(false, std::memory_order_relaxed);
++    mkw_race_pacing_reset(&pacing);
++    ResetFrameHistory();
++    installed_process.store(&process, std::memory_order_release);
++    return true;
++}
++
++bool Active(const Kernel::KProcess* process) {
++    return process && installed_process.load(std::memory_order_acquire) == process;
++}
++
++void SetWireless(bool active) {
++    if (installed_process.load(std::memory_order_acquire) &&
++        wireless.exchange(active, std::memory_order_relaxed) != active) {
++        wireless_session_changed.store(true, std::memory_order_release);
++    }
++}
++
++bool HandleSvc(Kernel::KProcess* process, Memory::Memory& memory, u32 svc,
++               u64 resumed_pc, u64 argument, u64 counter_frequency) {
++    if (svc < MKW_HOOK_SVC_BASE || svc >= MKW_HOOK_SVC_BASE + MKW_HOOK_COUNT ||
++        resumed_pc < 4 || !Active(process)) {
++        return false;
++    }
++    std::scoped_lock lock{pacing_mutex};
++    size_t index{};
++    if (!Active(process) || !mkw_match_hook(&hooks, module_base, resumed_pc - 4, svc, &index)) {
++        return false;
++    }
++
++    if (wireless_session_changed.exchange(false, std::memory_order_acquire)) {
++        mkw_race_pacing_reset(&pacing);
++        if (wireless.load(std::memory_order_relaxed)) {
++            mkw_race_pacing_event(&pacing, MKW_RACE_WIRELESS_MODE);
++        }
++        ResetFrameHistory();
++    }
++    if (index == 0) {
++        UpdateFrame(memory, argument, counter_frequency);
++    } else {
++        HandleScene(index);
++    }
++    return true;
++}
++} // namespace Core::SdsMkw
+diff --git a/src/core/sds_mkw/guest_pacing.h b/src/core/sds_mkw/guest_pacing.h
+new file mode 100644
+index 0000000..459c896
+--- /dev/null
++++ b/src/core/sds_mkw/guest_pacing.h
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <span>
++#include "common/common_types.h"
++
++namespace Kernel {
++class KProcess;
++}
++namespace Core::Memory {
++class Memory;
++}
++namespace Core::SdsMkw {
++// Called while preparing the image, before the guest applies its RELR table.
++bool Prepare(Kernel::KProcess& process, std::span<u8> image, std::span<const u8> build_id,
++             u64 base, u32 text_start, u32 text_end, u32 padding_end);
++bool HandleSvc(Kernel::KProcess* process, Memory::Memory& memory, u32 svc,
++               u64 resumed_pc, u64 argument, u64 counter_frequency);
++bool Active(const Kernel::KProcess* process);
++void SetWireless(bool active);
++} // namespace Core::SdsMkw
+diff --git a/src/core/sds_mkw/hook_plan.c b/src/core/sds_mkw/hook_plan.c
+new file mode 100644
+index 0000000..a3ed849
+--- /dev/null
++++ b/src/core/sds_mkw/hook_plan.c
+@@ -0,0 +1,65 @@
++#include "hook_plan.h"
++
++bool mkw_make_hook_plan(uint32_t text_start, uint32_t text_end,
++                        uint32_t padding_end, const uint32_t slots[MKW_HOOK_COUNT],
++                        const uint32_t targets[MKW_HOOK_COUNT], MkwHookPlan *output) {
++    if (!slots || !targets || !output || text_start >= text_end) {
++        return false;
++    }
++
++    const uint64_t first_stub = ((uint64_t)text_end + MKW_HOOK_STUB_STRIDE - 1) &
++                                ~(uint64_t)(MKW_HOOK_STUB_STRIDE - 1);
++    if (first_stub + MKW_HOOK_COUNT * MKW_HOOK_STUB_STRIDE > padding_end) {
++        return false;
++    }
++
++    MkwHookPlan candidate;
++    for (size_t i = 0; i < MKW_HOOK_COUNT; ++i) {
++        const uint32_t target = targets[i];
++        const uint32_t slot = slots[i];
++        if ((slot & 7) || slot < padding_end || (target & 3) ||
++            target < text_start || target >= text_end) {
++            return false;
++        }
++        for (size_t previous = 0; previous < i; ++previous) {
++            if (slots[previous] == slot) {
++                return false;
++            }
++        }
++
++        const uint32_t stub = (uint32_t)(first_stub + i * MKW_HOOK_STUB_STRIDE);
++        // Each vtable caller keeps its original LR. The SVC callback is
++        // responsible for preserving the guest input registers.
++        const int64_t branch_distance = (int64_t)target - ((int64_t)stub + 8);
++        if (branch_distance < -(INT64_C(1) << 27) || branch_distance >= (INT64_C(1) << 27)) {
++            return false;
++        }
++        candidate.hooks[i] = (MkwHook){
++            .slot_offset = slot,
++            .original_offset = target,
++            .stub_offset = stub,
++            .instructions = {
++                UINT32_C(0xd503245f),  // BTI c
++                UINT32_C(0xd4000001) | ((MKW_HOOK_SVC_BASE + (uint32_t)i) << 5),
++                UINT32_C(0x14000000) | ((uint32_t)(branch_distance / 4) & UINT32_C(0x03ffffff)),
++                UINT32_C(0xd503201f),  // NOP
++            },
++        };
++    }
++    *output = candidate;
++    return true;
++}
++
++bool mkw_match_hook(const MkwHookPlan *plan, uint64_t module_base,
++                    uint64_t svc_instruction_pc, uint32_t svc, size_t *index) {
++    if (!plan || !index || svc < MKW_HOOK_SVC_BASE || svc_instruction_pc < module_base) {
++        return false;
++    }
++    const size_t id = svc - MKW_HOOK_SVC_BASE;
++    if (id >= MKW_HOOK_COUNT ||
++        svc_instruction_pc - module_base != (uint64_t)plan->hooks[id].stub_offset + 4) {
++        return false;
++    }
++    *index = id;
++    return true;
++}
+diff --git a/src/core/sds_mkw/hook_plan.h b/src/core/sds_mkw/hook_plan.h
+new file mode 100644
+index 0000000..579e09f
+--- /dev/null
++++ b/src/core/sds_mkw/hook_plan.h
+@@ -0,0 +1,36 @@
++#ifndef SDS_MKW_HOOK_PLAN_H
++#define SDS_MKW_HOOK_PLAN_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++enum {
++    MKW_HOOK_COUNT = 16,
++    MKW_HOOK_STUB_STRIDE = 16,
++    MKW_HOOK_SVC_BASE = 0x9000,
++};
++
++typedef struct {
++    uint32_t slot_offset;
++    uint32_t original_offset;
++    uint32_t stub_offset;
++    uint32_t instructions[4];
++} MkwHook;
++
++typedef struct {
++    MkwHook hooks[MKW_HOOK_COUNT];
++} MkwHookPlan;
++
++// Computes thunks only. The caller must supply slots confirmed by DT_RELR,
++// verify the selected build and text padding, and install the game callback
++// before placing these thunks in executable memory.
++bool mkw_make_hook_plan(uint32_t text_start, uint32_t text_end,
++                        uint32_t padding_end, const uint32_t slots[MKW_HOOK_COUNT],
++                        const uint32_t targets[MKW_HOOK_COUNT], MkwHookPlan *output);
++
++// The JIT supplies the issuing instruction's PC, not the resumed PC.
++bool mkw_match_hook(const MkwHookPlan *plan, uint64_t module_base,
++                    uint64_t svc_instruction_pc, uint32_t svc, size_t *index);
++
++#endif
+diff --git a/src/core/sds_mkw/race_pacing.c b/src/core/sds_mkw/race_pacing.c
+new file mode 100644
+index 0000000..11ffdc4
+--- /dev/null
++++ b/src/core/sds_mkw/race_pacing.c
+@@ -0,0 +1,55 @@
++#include <math.h>
++#include "race_pacing.h"
++
++void mkw_race_pacing_reset(MkwRacePacing *state) {
++    *state = (MkwRacePacing){0};
++    fps_auto_reset(&state->controller);
++}
++
++// Adapted from the sequence-event approach in mkw-recomp's race_scene.c,
++// commit 6373597e910628d6c7e921213f81198b76bfd4c8 (MIT).
++// Limit this draft to ordinary linked races. Free roam and time trials
++// retain their original timing.
++void mkw_race_pacing_event(MkwRacePacing *state, MkwRaceEvent event) {
++    const bool was_racing = state->racing;
++    switch (event) {
++    case MKW_RACE_WIRELESS_MODE:
++        mkw_race_pacing_reset(state);
++        state->wireless = true;
++        break;
++    case MKW_RACE_PREPARE:
++        state->race_pending = state->wireless;
++        state->racing = false;
++        break;
++    case MKW_RACE_INTRO:
++        state->race_pending = state->wireless;
++        state->racing = false;
++        break;
++    case MKW_RACE_COUNTDOWN:
++        if (state->race_pending) {
++            state->race_pending = false;
++            state->racing = true;
++        }
++        break;
++    case MKW_RACE_FINISH:
++        state->race_pending = false;
++        state->racing = false;
++        break;
++    case MKW_RACE_MENU:
++    case MKW_RACE_TIME_TRIAL:
++        mkw_race_pacing_reset(state);
++        break;
++    }
++    if (was_racing != state->racing) {
++        fps_auto_reset(&state->controller);
++    }
++}
++
++int mkw_race_pacing_interval(MkwRacePacing *state, double measured_ms,
++                             double real_ms, double game_ms) {
++    if (!state->racing || !isfinite(measured_ms) || measured_ms <= 0 ||
++        !isfinite(real_ms) || real_ms <= 0 || !isfinite(game_ms) || game_ms <= 0) {
++        return 0;
++    }
++    return fps_auto_step(&state->controller, measured_ms, real_ms, game_ms);
++}
+diff --git a/src/core/sds_mkw/race_pacing.h b/src/core/sds_mkw/race_pacing.h
+new file mode 100644
+index 0000000..badd4fb
+--- /dev/null
++++ b/src/core/sds_mkw/race_pacing.h
+@@ -0,0 +1,32 @@
++#ifndef SDS_MKW_RACE_PACING_H
++#define SDS_MKW_RACE_PACING_H
++
++#include <stdbool.h>
++#include "fps_auto.h"
++
++typedef enum {
++    MKW_RACE_PREPARE,
++    MKW_RACE_INTRO,
++    MKW_RACE_COUNTDOWN,
++    MKW_RACE_FINISH,
++    MKW_RACE_MENU,
++    MKW_RACE_TIME_TRIAL,
++    MKW_RACE_WIRELESS_MODE
++} MkwRaceEvent;
++
++typedef struct {
++    FpsAuto controller;
++    bool wireless;
++    bool race_pending;
++    bool racing;
++} MkwRacePacing;
++
++void mkw_race_pacing_reset(MkwRacePacing *state);
++void mkw_race_pacing_event(MkwRacePacing *state, MkwRaceEvent event);
++
++// Return zero to use the original game's timing. Call before the next guest update.
++// The caller supplies timing for the previous real guest frame, before frame generation.
++int mkw_race_pacing_interval(MkwRacePacing *state, double measured_ms,
++                             double real_ms, double game_ms);
++
++#endif
+diff --git a/src/core/sds_mkw/version_180.h b/src/core/sds_mkw/version_180.h
+new file mode 100644
+index 0000000..ce90421
+--- /dev/null
++++ b/src/core/sds_mkw/version_180.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <array>
++#include <cstdint>
++
++namespace Core::SdsMkw::Version180 {
++inline constexpr std::array<std::uint32_t, 16> Slots{
++    0x0367aac0, 0x0353f610, 0x03544910, 0x0354a628,
++    0x0353b3f0, 0x0353f1d0, 0x03539cb8, 0x03539e08,
++    0x035476e8, 0x03549338, 0x0353cec8, 0x03540a18,
++    0x0353df60, 0x03534de0, 0x0353f470, 0x0353aaa8,
++};
++inline constexpr std::array<std::uint32_t, 16> Targets{
++    0x0069cbb0, 0x00d3d260, 0x00b1ac50, 0x00b1af70,
++    0x0292d170, 0x01ccbc80, 0x01caead0, 0x00d05260,
++    0x00d03bf0, 0x01d0a410, 0x01cbeff0, 0x01cd2050,
++    0x00d048e0, 0x00b1b770, 0x01ccbf20, 0x00d05820,
++};
++inline constexpr std::array<std::uint8_t, 32> BuildId{
++    0xd0, 0x0e, 0x4f, 0x39, 0x9e, 0x41, 0x1d, 0x06,
++    0x13, 0xaa, 0x8d, 0x26, 0xb1, 0xc0, 0x2f, 0xef,
++};
++inline constexpr std::uint32_t GameClock = 0x37c8438;
++inline constexpr std::uint32_t ModeSite = 0x69cc54;
++inline constexpr std::uint32_t ModeLoad = 0xb9421268;
++} // namespace Core::SdsMkw::Version180
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index 8660bf5..bf936f2 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -188,6 +188,13 @@ void PresentManager::EnablePresentThread() {
+ }
+ 
+ Frame* PresentManager::GetRenderFrame() {
++    static const bool reflex_requested = Common::Sds::Enabled("SDS_ENABLE_REFLEX");
++    if (reflex_requested) {
++        std::unique_lock lock{swapchain_mutex, std::try_to_lock};
++        if (lock.owns_lock()) {
++            swapchain.ReflexSleep();
++        }
++    }
+     return AcquireFreeFrame(free_queue, free_mutex, free_cv, [this](Frame* frame) {
+         CheckPresentationResult(frame->present_done.Wait(), "wait for frame fence", *frame);
+         CheckPresentationResult(frame->present_done.TryReset(), "reset frame fence", *frame);
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index 1416645..39319ec 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -158,6 +158,9 @@ VkResult Swapchain::TryCreate(
+     }
+ 
+     CreateSdsHud();
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    SetupReflex();
++#endif
+     resource_ticks.resize(image_count);
+     is_outdated = false;
+     return VK_SUCCESS;
+@@ -276,9 +279,30 @@ VkResult Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities
+     if (swapchain_ci.imageExtent.width == 0 || swapchain_ci.imageExtent.height == 0) {
+         return VK_ERROR_OUT_OF_DATE_KHR;
+     }
+-    if (const VkResult result = device.GetLogical().CreateSwapchainKHR(swapchain_ci, swapchain);
+-        result != VK_SUCCESS) {
+-        return SwapchainError(result, "create Vulkan swapchain");
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    VkSwapchainLatencyCreateInfoNV reflex_create{
++        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
++        .pNext = swapchain_ci.pNext,
++        .latencyModeEnable = VK_TRUE,
++    };
++    reflex_swapchain =
++        device.GetEnabledExtensions().contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
++    if (reflex_swapchain) {
++        swapchain_ci.pNext = &reflex_create;
++    }
++#endif
++    VkResult create_result = device.GetLogical().CreateSwapchainKHR(swapchain_ci, swapchain);
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    if (reflex_swapchain &&
++        (create_result == VK_ERROR_FEATURE_NOT_PRESENT || create_result == VK_ERROR_INITIALIZATION_FAILED)) {
++        LOG_WARNING(Render_Vulkan, "SDS NVIDIA Reflex swapchain unavailable; retrying standard swapchain");
++        reflex_swapchain = false;
++        swapchain_ci.pNext = reflex_create.pNext;
++        create_result = device.GetLogical().CreateSwapchainKHR(swapchain_ci, swapchain);
++    }
++#endif
++    if (create_result != VK_SUCCESS) {
++        return SwapchainError(create_result, "create Vulkan swapchain");
+     }
+ 
+     extent = swapchain_ci.imageExtent;
+@@ -324,6 +348,13 @@ VkResult Swapchain::CreateSemaphores() {
+ }
+ 
+ void Swapchain::Destroy() {
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    reflex_active = false;
++    reflex_swapchain = false;
++    reflex_semaphore.reset();
++    reflex_signal = 0;
++    reflex_present_id = 0;
++#endif
+     sds_hud_frames.clear();
+     sds_hud_views.clear();
+     sds_hud_pass.reset();
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.h b/src/video_core/renderer_vulkan/vk_swapchain.h
+index 10d00de..67e2991 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.h
++++ b/src/video_core/renderer_vulkan/vk_swapchain.h
+@@ -56,6 +56,7 @@ public:
+     }
+ 
+     [[nodiscard]] VkResult Present(VkSemaphore render_semaphore);
++    void ReflexSleep();
+ 
+     bool DrawSdsHud(const vk::CommandBuffer& cmdbuf, std::string_view text);
+ 
+@@ -129,6 +130,17 @@ private:
+     [[nodiscard]] VkResult CreateSemaphores();
+ 
+     void Destroy();
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    void SetupReflex();
++    PFN_vkSetLatencySleepModeNV reflex_set_mode{};
++    PFN_vkLatencySleepNV reflex_sleep{};
++    PFN_vkSetLatencyMarkerNV reflex_marker{};
++    vk::Semaphore reflex_semaphore;
++    u64 reflex_signal{};
++    u64 reflex_present_id{};
++    bool reflex_active{};
++    bool reflex_swapchain{};
++#endif
+     void CreateSdsHud();
+ 
+     bool NeedsPresentModeUpdate() const;
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain_present.cpp b/src/video_core/renderer_vulkan/vk_swapchain_present.cpp
+index 08e33cd..ef341e5 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain_present.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain_present.cpp
+@@ -124,9 +124,69 @@ VkResult Swapchain::WaitForRendererTick(u64 tick, bool may_flush) {
+     return scheduler.TryWait(tick, target_fps, may_flush);
+ }
+ 
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++void Swapchain::SetupReflex() {
++    if (!reflex_swapchain) {
++        return;
++    }
++    const auto& logical = device.GetLogical();
++    const auto& dispatch = device.GetDispatchLoader();
++    const auto get_proc = [&](const char* name) { return dispatch.vkGetDeviceProcAddr(*logical, name); };
++    reflex_set_mode = reinterpret_cast<PFN_vkSetLatencySleepModeNV>(get_proc("vkSetLatencySleepModeNV"));
++    reflex_sleep = reinterpret_cast<PFN_vkLatencySleepNV>(get_proc("vkLatencySleepNV"));
++    reflex_marker = reinterpret_cast<PFN_vkSetLatencyMarkerNV>(get_proc("vkSetLatencyMarkerNV"));
++    if (!reflex_set_mode || !reflex_sleep || !reflex_marker) {
++        LOG_WARNING(Render_Vulkan, "SDS NVIDIA Reflex driver functions unavailable");
++        return;
++    }
++    const VkSemaphoreTypeCreateInfo type{
++        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++        .pNext = nullptr,
++        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++        .initialValue = 0,
++    };
++    const VkSemaphoreCreateInfo semaphore{
++        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &type};
++    if (logical.CreateSemaphore(semaphore, reflex_semaphore) != VK_SUCCESS) {
++        LOG_WARNING(Render_Vulkan, "SDS NVIDIA Reflex timeline creation failed");
++        return;
++    }
++    const VkLatencySleepModeInfoNV mode{
++        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
++        .pNext = nullptr,
++        .lowLatencyMode = VK_TRUE,
++        .lowLatencyBoost = VK_FALSE,
++        .minimumIntervalUs = 0,
++    };
++    reflex_active = reflex_set_mode(*logical, *swapchain, &mode) == VK_SUCCESS;
++    LOG_INFO(Render_Vulkan, "SDS NVIDIA Reflex render-stage pacing: {}", reflex_active);
++}
++#endif
++
++void Swapchain::ReflexSleep() {
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    if (!reflex_active || Settings::values.frame_gen.GetValue()) {
++        return;
++    }
++    const VkLatencySleepInfoNV info{
++        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
++        .pNext = nullptr,
++        .signalSemaphore = *reflex_semaphore,
++        .value = ++reflex_signal,
++    };
++    const auto result = reflex_sleep(*device.GetLogical(), *swapchain, &info);
++    if (result != VK_SUCCESS || reflex_semaphore.WaitResult(reflex_signal, 8'000'000) != VK_SUCCESS) {
++        // A submitted signal can still be pending. Retain the semaphore until
++        // the swapchain is retired by the normal device-idle path.
++        reflex_active = false;
++        LOG_WARNING(Render_Vulkan, "SDS NVIDIA Reflex suspended after an unsuccessful sleep");
++    }
++#endif
++}
++
+ VkResult Swapchain::Present(VkSemaphore render_semaphore) {
+     const auto present_queue{device.GetPresentQueue()};
+-    const VkPresentInfoKHR present_info{
++    VkPresentInfoKHR present_info{
+         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+         .pNext = nullptr,
+         .waitSemaphoreCount = render_semaphore ? 1U : 0U,
+@@ -140,7 +200,26 @@ VkResult Swapchain::Present(VkSemaphore render_semaphore) {
+     std::scoped_lock lock{scheduler.submit_mutex};
+     NoteSlowCall("queue lock before present", lock_start);
+     const auto present_start = std::chrono::steady_clock::now();
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    const bool mark = reflex_active && !Settings::values.frame_gen.GetValue();
++    VkPresentIdKHR id{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
++    VkSetLatencyMarkerInfoNV marker{VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV};
++    if (mark) {
++        id.swapchainCount = 1;
++        id.pPresentIds = &reflex_present_id;
++        marker.presentID = ++reflex_present_id;
++        marker.marker = VK_LATENCY_MARKER_PRESENT_START_NV;
++        present_info.pNext = &id;
++        reflex_marker(*device.GetLogical(), *swapchain, &marker);
++    }
++#endif
+     const VkResult result = present_queue.Present(present_info);
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    if (mark && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
++        marker.marker = VK_LATENCY_MARKER_PRESENT_END_NV;
++        reflex_marker(*device.GetLogical(), *swapchain, &marker);
++    }
++#endif
+     NoteSlowCall("present", present_start);
+     switch (result) {
+     case VK_SUCCESS:
+diff --git a/src/video_core/upscaler.cpp b/src/video_core/upscaler.cpp
+index 4930cbd..c2129c0 100644
+--- a/src/video_core/upscaler.cpp
++++ b/src/video_core/upscaler.cpp
+@@ -4,10 +4,14 @@
+ #include "video_core/upscaler.h"
+ 
+ #include "common/settings.h"
++#include "common/sds_dual.h"
+ 
+ namespace VideoCore::Upscaler {
+ 
+ Settings::Upscaler Effective() {
++    if (Common::Sds::Enabled("SDS_ENABLE_DLSS")) {
++        return Settings::Upscaler::Dlss;
++    }
+     return Settings::values.upscaler.GetValue();
+ }
+ 
+diff --git a/src/video_core/vulkan_common/streamline.cpp b/src/video_core/vulkan_common/streamline.cpp
+index 0a4d035..4973e71 100644
+--- a/src/video_core/vulkan_common/streamline.cpp
++++ b/src/video_core/vulkan_common/streamline.cpp
+@@ -20,6 +20,7 @@
+ #include "common/fs/fs_util.h"
+ #include "common/fs/path_util.h"
+ #include "common/logging.h"
++#include "common/sds_dual.h"
+ #include "common/settings.h"
+ #include "video_core/vulkan_common/streamline.h"
+ #include "video_core/vulkan_common/streamline_api.h"
+@@ -286,7 +287,8 @@ bool Start() {
+     if (state.started) {
+         return true;
+     }
+-    if (!Settings::values.nvidia_dlss.GetValue()) {
++    const bool sds_dlss = Common::Sds::Enabled("SDS_ENABLE_DLSS");
++    if (!Settings::values.nvidia_dlss.GetValue() && !sds_dlss) {
+         return false;
+     }
+     if (!state.module) {
+diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
+index e6f101a..9c574ac 100644
+--- a/src/video_core/vulkan_common/vulkan_device.cpp
++++ b/src/video_core/vulkan_common/vulkan_device.cpp
+@@ -38,6 +38,7 @@
+ #include "common/literals.h"
+ #include "common/memory_detect.h"
+ #include <ranges>
++#include "common/sds_dual.h"
+ #include "common/settings.h"
+ #include "common/settings_enums.h"
+ #include "common/thread.h"
+@@ -777,6 +778,28 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+     if (host_float16_supported) {
+         features.shader_float16_int8.shaderFloat16 = VK_TRUE;
+     }
++#if defined(VK_NV_low_latency2) && defined(VK_KHR_present_id)
++    VkPhysicalDevicePresentIdFeaturesKHR reflex_present_id{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
++    if (Common::Sds::Enabled("SDS_ENABLE_REFLEX")) {
++        const bool supports_extensions = surface != VK_NULL_HANDLE && is_nvidia &&
++            HasTimelineSemaphore() &&
++            supported_extensions.contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
++            supported_extensions.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME);
++        if (supports_extensions) {
++            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
++                                             &reflex_present_id};
++            physical.GetFeatures2(query);
++        }
++        if (reflex_present_id.presentId) {
++            loaded_extensions.insert(VK_KHR_PRESENT_ID_EXTENSION_NAME);
++            loaded_extensions.insert(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
++            reflex_present_id.pNext = std::exchange(features2.pNext, &reflex_present_id);
++        }
++        LOG_INFO(Render_Vulkan, "SDS NVIDIA Reflex device support: {}",
++                 reflex_present_id.presentId ? "enabled" : "unavailable");
++    }
++#endif
+     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
+     features.shader_float16_int8.shaderFloat16 = float16_math;
+ 

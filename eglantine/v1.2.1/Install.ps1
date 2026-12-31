@@ -95,10 +95,10 @@ try {
         if ($payloadDigest -notmatch '^[a-fA-F0-9]{64}$' -or (Get-Digest $exe) -ine $payloadDigest) {
             throw 'The payload SHA-256 does not match its manifest.'
         }
-        $dualStamp = Join-Path $PSScriptRoot 'Payload\sds-session-v3.sha256'
+        $dualStamp = Join-Path $PSScriptRoot 'Payload\sds-auto-graphics-v4.sha256'
         if (!(Test-Path -LiteralPath $dualStamp -PathType Leaf) -or
             (Get-Content -LiteralPath $dualStamp -Raw).Trim() -ine $payloadDigest) {
-            throw 'This payload predates the session performance build. Run Build.bat successfully before installing.'
+            throw 'This payload predates the Auto and graphics build. Run Build.bat successfully before installing.'
         }
         Assert-WindowsX64 $exe
     }

@@ -12,6 +12,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Room-Routing.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Dual.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Session-Performance.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Auto-Graphics.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
@@ -275,6 +276,6 @@ Copy-Item -LiteralPath $exe -Destination $exePath -Force
 $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
 Set-Content -LiteralPath (Join-Path $payload 'eden-cli.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'upstream-commit.txt') -Value $commit -Encoding ASCII
-Set-Content -LiteralPath (Join-Path $payload 'sds-session-v3.sha256') -Value $hash -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $payload 'sds-auto-graphics-v4.sha256') -Value $hash -Encoding ASCII
 Write-Host "Built $exePath"
 Write-Host "SHA-256 $hash"

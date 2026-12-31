@@ -111,3 +111,23 @@ T  Record rolling memory samples while the room process is running. Writes
    plus counter query time. L includes them alongside emulator and room
    logs. GPU columns show dedicated/shared usage, not the driver budget.
    Windows page reads count system-wide activity.
+
+Auto graphics draft
+-------------------
+K requests automatic 60/30/20/15 FPS during linked Mario Kart World 1.8.0
+races on the verified x64 build. Both seats start with the setting off.
+The loader checks the full build ID, packed relocations and original
+function targets before installing any hooks. Other revisions keep
+their existing behavior. Use the guest speed log, not generated FPS,
+to judge race timing. Leave K off for time trials or free roam.
+J requests the existing NVIDIA Streamline DLSS path. The NVIDIA runtime
+DLLs must already be usable by Eglantine. The setting permits temporal
+upscaling when the renderer's pass has usable color, depth and motion
+inputs. It does not guarantee a DLSS dispatch for the current title.
+N requests NVIDIA Reflex using the Vulkan low latency extension when
+supported. This draft paces the render-frame path and tags presentation.
+It does not report simulation-to-input latency. Frame generation
+temporarily skips the Reflex sleeps and markers while it is enabled.
+C/D/T and F/G keep their existing functions. Leave D off for the first
+test. Start with K + T, frame gen off, both seats Emulated GPU, Odin
+hosting. Compare J and N individually using the same linked course.
