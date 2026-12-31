@@ -39,3 +39,24 @@ by two scenes is a reason to distinguish them at the vtable slot rather than
 by function address. The checker does not establish which scenes execute
 during a wireless race. Keep the game file local. The JSON contains module
 offsets and checks with no game bytes, keys or save data.
+
+## Race-only timing gate
+
+`race_pacing.c` wraps the controller with per-seat race state. The guest
+adapter must signal wireless mode on a successful game-local session
+transition, then pass the confirmed prepare, intro, countdown, and finish
+events. Signal menu exit only when leaving the mode, and reset on game-local
+disconnect or title shutdown. A countdown without a preceding prepare
+event cannot enter the race. Time trials and free roam use game timing.
+Leave a frame untouched when the gate returns zero. Before the guest
+adapter can be enabled, it must resolve the relocated scene slots on the
+verified build and identify which of them fire in a linked race.
+
+The standalone race probe models Odin and Magmi under different loads and
+checks that their state stays independent. It checks that the original
+timing remains in effect on the way into and out of a race:
+
+    cc -std=c11 -Wall -Wextra -Werror fps_auto.c race_pacing.c race_pacing_probe.c -o race_pacing_probe
+    ./race_pacing_probe
+
+This does not launch Eglantine or exercise the guest callback.
