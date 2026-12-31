@@ -1,4 +1,8 @@
-param([ValidateRange(1,32)][int]$Jobs = 4)
+param(
+    [ValidateRange(1,32)][int]$Jobs = 4,
+    [switch]$Explain,
+    [switch]$Reconfigure
+)
 
 $ErrorActionPreference = 'Stop'
 $commit = 'c627f65fb3a63d90b5db27df540c524c05e1f86d'
@@ -93,27 +97,104 @@ foreach ($patch in $patches) {
 }
 
 # Use the standalone SDL target with the upstream Windows ABI and bundled libraries.
-$flags = @(
-    '-S',$source,'-B',$build,'-G','Ninja',
-    "-DCMAKE_MAKE_PROGRAM=$ninja",
-    "-DCMAKE_C_COMPILER=$clang",
-    "-DCMAKE_CXX_COMPILER=$clang",
-    '-DCMAKE_BUILD_TYPE=Release',
-    '-DENABLE_QT=OFF','-DYUZU_CMD=ON','-DYUZU_ROOM=OFF','-DYUZU_ROOM_STANDALONE=OFF',
-    '-DYUZU_USE_BUNDLED_QT=OFF','-DYUZU_USE_BUNDLED_SDL3=ON',
-    '-DYUZU_TESTS=OFF','-DBUILD_TESTING=OFF','-DENABLE_WERROR=OFF',
-    '-DENABLE_LSFG=ON','-DENABLE_UPDATE_CHECKER=OFF','-DEGLANTINE_RELEASE_PLATFORM=windows-x86_64'
-)
+$configuration = [ordered]@{
+    CMAKE_BUILD_TYPE = 'Release'
+    ENABLE_QT = 'OFF'
+    YUZU_CMD = 'ON'
+    YUZU_ROOM = 'OFF'
+    YUZU_ROOM_STANDALONE = 'OFF'
+    YUZU_USE_BUNDLED_QT = 'OFF'
+    YUZU_USE_BUNDLED_SDL3 = 'ON'
+    YUZU_TESTS = 'OFF'
+    BUILD_TESTING = 'OFF'
+    ENABLE_WERROR = 'OFF'
+    ENABLE_LSFG = 'ON'
+    ENABLE_UPDATE_CHECKER = 'OFF'
+    EGLANTINE_RELEASE_PLATFORM = 'windows-x86_64'
+}
+$toolPaths = [ordered]@{
+    CMAKE_HOME_DIRECTORY = $source
+    CMAKE_COMMAND = $cmake
+    CMAKE_MAKE_PROGRAM = $ninja
+    CMAKE_C_COMPILER = $clang
+    CMAKE_CXX_COMPILER = $clang
+}
+
 $cache = Join-Path $build 'CMakeCache.txt'
+$manifest = Join-Path $build 'build.ninja'
+$cached = @{}
 if (Test-Path -LiteralPath $cache -PathType Leaf) {
-    $cachedCommand = Select-String -LiteralPath $cache -Pattern '^CMAKE_COMMAND:INTERNAL=(.+)$' |
-        Select-Object -First 1
-    if ($cachedCommand -and
-        [IO.Path]::GetFullPath($cachedCommand.Matches[0].Groups[1].Value) -ine [IO.Path]::GetFullPath($cmake)) {
-        $flags = @('--fresh') + $flags
+    foreach ($line in [IO.File]::ReadLines($cache)) {
+        if ($line -match '^([^#/:][^:]*):[^=]+=(.*)$') {
+            $cached[$Matches[1]] = $Matches[2]
+        }
     }
 }
-Invoke-BuildTool $cmake $flags
+
+$reasons = @()
+$fresh = $false
+if (!(Test-Path -LiteralPath $manifest -PathType Leaf) -or !$cached.Count) {
+    $reasons += 'the Ninja graph or CMake cache is missing'
+}
+if ($Reconfigure) {
+    $reasons += 'reconfiguration was requested'
+}
+if ($cached.Count) {
+    if ($cached['CMAKE_GENERATOR'] -ne 'Ninja') {
+        $reasons += 'the existing generator differs'
+        $fresh = $true
+    }
+    foreach ($entry in $toolPaths.GetEnumerator()) {
+        $previous = $cached[$entry.Key]
+        if (!$previous -or
+            [IO.Path]::GetFullPath($previous) -ine [IO.Path]::GetFullPath($entry.Value)) {
+            $reasons += "$($entry.Key) changed"
+            if ($previous -and $entry.Key -in 'CMAKE_HOME_DIRECTORY','CMAKE_C_COMPILER','CMAKE_CXX_COMPILER') {
+                $fresh = $true
+            }
+        }
+    }
+    foreach ($entry in $configuration.GetEnumerator()) {
+        if ($cached[$entry.Key] -ne $entry.Value) {
+            $reasons += "$($entry.Key) changed"
+        }
+    }
+}
+
+if ($Explain) {
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+        throw 'There is no Ninja graph to inspect. Run the regular build once first.'
+    }
+    if ($reasons.Count) {
+        Write-Host "The next normal build will configure CMake because $($reasons -join '; ')."
+        Write-Host 'The preview below uses the currently generated graph.'
+    }
+    Write-Host 'Ninja dry run. Source patches have been checked and applied as needed.'
+    & {
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $ninja -C $build -n -d explain yuzu-cmd 2>&1 | ForEach-Object { $_.ToString() }
+        if ($LASTEXITCODE -ne 0) { throw "Ninja preview exited with code $LASTEXITCODE." }
+    }
+    return
+}
+
+if ($reasons.Count) {
+    Write-Host "Configuring CMake because $($reasons -join '; ')."
+    $flags = @(
+        '-S',$source,'-B',$build,'-G','Ninja',
+        "-DCMAKE_MAKE_PROGRAM=$ninja",
+        "-DCMAKE_C_COMPILER=$clang",
+        "-DCMAKE_CXX_COMPILER=$clang"
+    )
+    foreach ($entry in $configuration.GetEnumerator()) {
+        $flags += "-D$($entry.Key)=$($entry.Value)"
+    }
+    if ($fresh) { $flags = @('--fresh') + $flags }
+    Invoke-BuildTool $cmake $flags
+} else {
+    Write-Host 'Using the existing CMake configuration and Ninja objects.'
+}
 Invoke-BuildTool $cmake @('--build',$build,'--target','yuzu-cmd','--parallel',[string]$Jobs)
 
 $exe = Join-Path $build 'bin\eden-cli.exe'

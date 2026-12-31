@@ -46,4 +46,11 @@ Build.ps1 compiles pinned Eglantine v1.2.1 from source on Windows x64 with
 Visual Studio Build Tools, ClangCL, CMake, Ninja and the Vulkan SDK. The
 drop-in Windows artifact already contains the compiled executable.
 
+Keep _build/Eglantine and _build/win-x64 between builds. Build.bat
+reuses the existing CMake configuration when its paths and options match.
+Ninja still regenerates the build graph if a CMake input changes.
+Run Build.bat -Explain to apply pending SDS patches and preview Ninja
+steps and their rebuild reasons without compiling or replacing Payload.
+Use Build.bat -Reconfigure to regenerate CMake explicitly.
+
 VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)
