@@ -1,0 +1,302 @@
+diff --git a/src/common/host_memory.cpp b/src/common/host_memory.cpp
+index 5e1da9e..691fb57 100644
+--- a/src/common/host_memory.cpp
++++ b/src/common/host_memory.cpp
+@@ -52,6 +52,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include "common/sds_dual.h"
+ #include <cstdint>
+ #include <cstdlib>
+ #include <iterator>
+@@ -959,9 +960,43 @@ ColdHintAction HostMemory::HintCold(size_t physical_offset, size_t length,
+     }
+     const bool page_out = mode == Settings::ColdHintMode::Always || MemoryIsLow();
+ #if defined(_WIN32)
++    // HintCold is advisory. Only suppress voluntary trimming, never alter guest mappings.
++    static const bool sds_hints = Common::Sds::Enabled("SDS_PACING_HINTS");
++    struct HintSample {
++        std::chrono::steady_clock::time_point start{std::chrono::steady_clock::now()};
++        std::chrono::steady_clock::time_point window{start};
++        size_t submitted{}, skipped{}, window_bytes{};
++        bool critical{true};
++        long long worst_us{};
++    };
++    static thread_local HintSample sample;
+     if (!page_out) {
+         return ColdHintAction::None;
+     }
++    if (sds_hints) {
++        const auto now = std::chrono::steady_clock::now();
++        if (now - sample.start >= std::chrono::seconds{10}) {
++            LOG_INFO(Common_Memory, "SDS cold hints on thread: {} MiB requested, {} MiB skipped, "
++                     "longest call {} us", sample.submitted >> 20, sample.skipped >> 20, sample.worst_us);
++            sample = HintSample{};
++        }
++        if (sample.window == sample.start || now - sample.window >= std::chrono::milliseconds{250}) {
++            MEMORYSTATUSEX status{};
++            status.dwLength = sizeof(status);
++            sample.critical = !GlobalMemoryStatusEx(&status) || status.ullAvailPhys < (u64{1} << 30);
++            sample.window = now;
++            sample.window_bytes = 0;
++        }
++        // Finish a whole range once accepted. Never enqueue extra work or block on a timer.
++        if (!sample.critical && (!MemoryIsLow() || sample.window_bytes >= (size_t{64} << 20))) {
++            sample.skipped += length;
++            return ColdHintAction::None;
++        }
++        sample.window_bytes += length;
++        sample.submitted += length;
++    }
++    const auto hint_begin = sds_hints ? std::chrono::steady_clock::now() :
++                                       std::chrono::steady_clock::time_point{};
+ #elif !defined(__linux__) || !defined(MADV_COLD) || !defined(MADV_PAGEOUT)
+     return ColdHintAction::None;
+ #endif
+@@ -993,6 +1028,13 @@ ColdHintAction HostMemory::HintCold(size_t physical_offset, size_t length,
+     if (virtual_offset && virtual_base != nullptr && *virtual_offset + length <= virtual_size) {
+         hint(virtual_base + *virtual_offset, length);
+     }
++#ifdef _WIN32
++    if (sds_hints) {
++        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
++            std::chrono::steady_clock::now() - hint_begin).count();
++        sample.worst_us = (std::max<long long>)(sample.worst_us, us);
++    }
++#endif
+     return page_out ? ColdHintAction::PagedOut : ColdHintAction::MarkedCold;
+ }
+ 
+diff --git a/src/common/sds_dual.h b/src/common/sds_dual.h
+new file mode 100644
+index 0000000..66b504a
+--- /dev/null
++++ b/src/common/sds_dual.h
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++
++namespace Common::Sds {
++// EnvGate treats an unset variable as enabled. SDS options must be explicit.
++inline bool Enabled(const char* key) {
++    const auto* value = std::getenv(key);
++    return value && std::strcmp(value, "1") == 0;
++}
++
++constexpr std::size_t WorkerLimit(std::size_t normal, std::size_t maximum, bool enabled) {
++    return enabled ? (std::min)(normal, maximum) : normal;
++}
++
++// Equal shares of a 2 GiB image cache target. A lower manual ceiling still wins.
++constexpr std::uint64_t ImageLimit(std::uint64_t requested, bool split) {
++    constexpr std::uint64_t share = std::uint64_t{1024} << 20;
++    return split && (!requested || requested > share) ? share : requested;
++}
++
++constexpr std::size_t EvictionBatch(std::size_t eligible, bool gentle) {
++    return gentle ? (std::min)(eligible, std::size_t{64}) : eligible;
++}
++} // namespace Common::Sds
+diff --git a/src/core/loader/nso.cpp b/src/core/loader/nso.cpp
+index 65060d6..cea366d 100644
+--- a/src/core/loader/nso.cpp
++++ b/src/core/loader/nso.cpp
+@@ -8,6 +8,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include "common/sds_dual.h"
+ #include <cinttypes>
+ #include <cstring>
+ #include <mutex>
+@@ -244,15 +245,22 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
+     const bool mkw_main = name == "main" &&
+                           process.GetProgramId() == Settings::MarioKartWorldProgramId;
+     const bool mkw_30 = Settings::values.mkw_30fps.GetValue();
+-    const bool mkw_vtx_pacing =
++    const bool mkw_vulkan =
+         mkw_main && process.IsApplication() &&
+ #ifdef HAS_NCE
+         patches == nullptr &&
+ #endif
+-        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan &&
+-        Settings::ResolveNvnHle().hle;
+-    const bool mkw_dynamic =
+-        mkw_vtx_pacing ? !mkw_30 : Settings::values.mkw_dynamic_fps.GetValue();
++        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
++    const bool mkw_vtx_pacing = mkw_vulkan && Settings::ResolveNvnHle().hle;
++    // Share the existing validated mode selector. Respect the explicit 30 FPS setting
++    // also used by NVN present pacing. Do not change saved renderer options.
++    const bool sds_match = mkw_vulkan && Common::Sds::Enabled("SDS_MATCH_MKW_FPS");
++    const bool mkw_dynamic = (mkw_vtx_pacing || sds_match)
++                                 ? !mkw_30 : Settings::values.mkw_dynamic_fps.GetValue();
++    if (sds_match) {
++        LOG_INFO(Loader, "SDS matched FPS requested: {} (subject to existing build checks)",
++                 mkw_30 ? "fixed 30 by profile" : "dynamic");
++    }
+     bool mkw_dynamic_fps_patch_applied = false;
+     if (mkw_main && (mkw_dynamic || mkw_30)) {
+         constexpr u32 ModeLoadInsn = 0xB9421268;
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+index c559a9c..8ec6363 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ #include <algorithm>
++#include "common/sds_dual.h"
+ #include <array>
+ #include <chrono>
+ #include <cmath>
+@@ -1011,7 +1012,8 @@ u64 SdsCacheCeiling() {
+         }
+         return u64{1536} * Sds::MiB;
+     }();
+-    return cap;
++    static const bool split = Common::Sds::Enabled("SDS_SPLIT_NVN_BUDGET");
++    return Common::Sds::ImageLimit(cap, split);
+ }
+ } // namespace
+ 
+@@ -1027,7 +1029,10 @@ void Context::Impl::UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memor
+                  "[nvn] low video memory policy {}: heap {} MiB, budget {} MiB, in use {} MiB",
+                  limited ? "on" : "off", heap >> 20, memory.budget >> 20, memory.occupied >> 20);
+     }
+-    pool_mirror_budget.store(MemoryPolicy::PoolMirrors(memory.budget, ~u64{0}, limited),
++    // Keep the actual driver pressure readings intact. Cap only disposable caches.
++    static const u64 mirror_limit = Common::Sds::Enabled("SDS_SPLIT_NVN_BUDGET")
++                                 ? 512 * Sds::MiB : ~u64{0};
++    pool_mirror_budget.store(MemoryPolicy::PoolMirrors(memory.budget, mirror_limit, limited),
+                              std::memory_order_relaxed);
+     if (!storage_cache_budget_auto) {
+         return;
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_pipeline_cache.cpp b/src/video_core/renderer_vulkan/nvn/nvn_pipeline_cache.cpp
+index 229c46b..27e2838 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_pipeline_cache.cpp
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
+ 
+ #include <algorithm>
++#include "common/sds_dual.h"
+ #include <atomic>
+ #include <bit>
+ #include <bitset>
+@@ -620,6 +621,13 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
+     }
+     last_vk_write_ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+ 
++    const bool sds_limit = Common::Sds::Enabled("SDS_NVN_WORKERS");
++    const auto cap = [sds_limit](size_t count, size_t maximum) {
++        return Common::Sds::WorkerLimit(count, maximum, sds_limit);
++    };
++    if (sds_limit) {
++        LOG_INFO(Render_Vulkan, "[nvn] SDS worker limits active");
++    }
+     if (!disk) {
+         writer.SetState(DiskWriter::State::Disabled);
+         loader_done = true;
+@@ -627,15 +635,16 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
+     } else {
+         if (options.preload) {
+             const s64 hw = static_cast<s64>(std::thread::hardware_concurrency());
+-            const size_t threads = static_cast<size_t>(std::clamp<s64>(hw / 2, 2, 4));
++            const size_t threads = cap(static_cast<size_t>(std::clamp<s64>(hw / 2, 2, 4)), 2);
+             workers.reset(new Common::ThreadWorker(threads, "NvnPipelineLoader", {},
+                                                    Common::ThreadPlacement::Background));
+         }
+     }
+     if (options.async_compile || options.prefetch_graphics) {
+         const s64 hw = static_cast<s64>(std::thread::hardware_concurrency());
+-        const size_t threads = static_cast<size_t>(std::clamp<s64>(hw / 2, 2, 8));
+-        const s64 helpers = std::clamp<s64>(hw - static_cast<s64>(threads) - 2, 0, 4);
++        const size_t normal = static_cast<size_t>(std::clamp<s64>(hw / 2, 2, 8));
++        const size_t threads = cap(normal, 4);
++        const s64 helpers = std::clamp<s64>(hw - static_cast<s64>(normal) - 2, 0, sds_limit ? 1 : 4);
+         async_worker_count = threads;
+         LOG_INFO(Render_Vulkan,
+                  "[nvn] pipeline compile workers: {} and {} helpers (hardware threads {})", threads,
+@@ -646,7 +655,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
+                                                          "NvnPipelineHelper", {},
+                                                          Common::ThreadPlacement::Background));
+         }
+-        movie_workers.reset(new Common::ThreadWorker(hw >= 8 ? 2 : 1, "NvnMoviePrograms", {},
++        movie_workers.reset(new Common::ThreadWorker(cap(hw >= 8 ? 2 : 1, 1), "NvnMoviePrograms", {},
+                                                      Common::ThreadPlacement::Background));
+     }
+     constexpr size_t prepare_threads = 1;
+@@ -660,14 +669,14 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
+             gpl_dynamic_fixed = device.IsExtExtendedDynamicStateSupported() &&
+                                 device.IsExtExtendedDynamicState2Supported();
+             const size_t hardware_threads = std::thread::hardware_concurrency();
+-            const size_t optimize_threads = std::clamp<size_t>(hardware_threads / 4, 1, 4);
+-            constexpr size_t part_threads = 2;
++            const size_t optimize_threads = cap(std::clamp<size_t>(hardware_threads / 4, 1, 4), 2);
++            const size_t part_threads = cap(2, 1);
+             part_workers.reset(new Common::ThreadWorker(part_threads, "NvnPipelineParts"));
+             optimize_workers.reset(new Common::ThreadWorker(optimize_threads, "NvnPipelineOptimize",
+                                                             {}, Common::ThreadPlacement::Background));
+-            warm_worker_limit = std::clamp<size_t>(hardware_threads / 4, 1, 4);
+-            light_warm_worker_limit = std::clamp<size_t>(hardware_threads / 2, 1, 8);
+-            loading_warm_worker_limit = std::clamp<size_t>(hardware_threads * 3 / 4, 1, 12);
++            warm_worker_limit = cap(std::clamp<size_t>(hardware_threads / 4, 1, 4), 2);
++            light_warm_worker_limit = cap(std::clamp<size_t>(hardware_threads / 2, 1, 8), 3);
++            loading_warm_worker_limit = cap(std::clamp<size_t>(hardware_threads * 3 / 4, 1, 12), 4);
+             warm_workers.reset(new Common::ThreadWorker(loading_warm_worker_limit,
+                                                         "NvnPipelineWarm", {},
+                                                         Common::ThreadPlacement::Background));
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 11d9b77..0abac0b 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include "common/cityhash.h"
+ #include "common/env_gate.h"
++#include "common/sds_dual.h"
+ #include "common/fs/fs.h"
+ #include "common/fs/path_util.h"
+ #if defined(__GLIBC__)
+@@ -591,7 +592,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+                                 !DriverCachesPipelines(device_)},
+       workers(device.HasBrokenParallelShaderCompiling()
+                   ? 1ULL
+-                  : (Common::EnvGate("SDS_CAP_PIPELINE_BUILDERS")
++                  : (Common::Sds::Enabled("SDS_CAP_PIPELINE_BUILDERS")
+                          ? (std::min)(size_t{4}, GetTotalPipelineWorkers(device_))
+                          : GetTotalPipelineWorkers(device_)),
+               "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
+@@ -2392,8 +2393,9 @@ void PipelineCache::EvictUnusedPipelines() {
+     if (device.IsMoltenVK()) {
+         return;
+     }
+-    const bool sds_pressure =
+-        Common::EnvGate("SDS_PRESSURE_PIPELINE_EVICTION") && Common::MemoryIsLow();
++    const bool gentle = Common::Sds::Enabled("SDS_GENTLE_EVICTION");
++    const bool sds_pressure = !gentle && Common::Sds::Enabled("SDS_PRESSURE_PIPELINE_EVICTION") &&
++                              Common::MemoryIsLow();
+     const u64 EvictAfterFrames = sds_pressure ? 1800ULL : [this] {
+         const u64 host_ram = Common::GetMemInfo().TotalPhysicalMemory;
+         return (device.IsIntegrated() || (host_ram != 0 && host_ram <= (u64{18} << 30))) ? 3600ULL
+@@ -2442,8 +2444,12 @@ void PipelineCache::EvictUnusedPipelines() {
+     }
+ 
+     const size_t evictable = built - kept;
+-    const size_t evicted =
++    const size_t eligible =
+         evictable > keep_limit ? std::min(evictable - keep_limit, cold.size()) : 0;
++    const size_t evicted = Common::Sds::EvictionBatch(eligible, gentle);
++    if (evicted < eligible) {
++        LOG_INFO(Render_Vulkan, "SDS gentle eviction: {} of {} candidates this pass", evicted, eligible);
++    }
+     if (keep_preloaded && VideoCommon::Nx2Perf::Verify()) {
+         LOG_INFO(Render_Vulkan,
+                  "Nx2Perf pipeline eviction: {} cold, {} kept preloaded, {} evicted (target {})",

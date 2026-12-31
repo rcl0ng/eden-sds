@@ -95,6 +95,11 @@ try {
         if ($payloadDigest -notmatch '^[a-fA-F0-9]{64}$' -or (Get-Digest $exe) -ine $payloadDigest) {
             throw 'The payload SHA-256 does not match its manifest.'
         }
+        $dualStamp = Join-Path $PSScriptRoot 'Payload\sds-dual-v2.sha256'
+        if (!(Test-Path -LiteralPath $dualStamp -PathType Leaf) -or
+            (Get-Content -LiteralPath $dualStamp -Raw).Trim() -ine $payloadDigest) {
+            throw 'This payload predates the dual tuning build. Run Build.bat successfully before installing.'
+        }
         Assert-WindowsX64 $exe
     }
 

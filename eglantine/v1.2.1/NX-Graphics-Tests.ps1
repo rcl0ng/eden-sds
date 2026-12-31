@@ -1,6 +1,6 @@
 param(
     [string]$Root = 'D:\RetroBatLink',
-    [ValidateSet('Menu','Show','Reference','NoFrameGen','P2Emulated','P1Emulated','P1RendererOnly','HalfScale','CacheBudget','AutoCache','Restore')]
+    [ValidateSet('Menu','Odin','Magmi','Show','Reference','NoFrameGen','P2Emulated','P1Emulated','P1RendererOnly','HalfScale','CacheBudget','AutoCache','Restore')]
     [string]$Action = 'Menu',
     [ValidateRange(1,65536)][int]$BudgetMiB = 1536
 )
@@ -111,7 +111,7 @@ function Get-InstalledCacheBudget {
         return 'launcher file missing'
     }
     $block = Get-CacheBlock ([IO.File]::ReadAllText($launcher, $utf8))
-    if (!$block) { return 'automatic (no menu override)' }
+    if (!$block) { return 'SDS default (1536 MiB ceiling)' }
     $amount = [regex]::Match($block.Value, $cacheAmountPattern)
     if (!$amount.Success) { throw 'The managed NVN budget block does not contain a valid number.' }
     return "$($amount.Groups['mib'].Value) MiB per NVN seat"
@@ -229,10 +229,16 @@ function Show-Current {
         $fg = if ($v['frame_gen\default'] -eq 'false' -and $v['frame_gen'] -eq 'true') { 'on' } else { 'off' }
         Write-Host ('P{0}  {1,-14} {2,-16} Frame gen {3}' -f ($i + 1), $path, $target, $fg)
     }
-    Write-Host "NVN storage cache: $(Get-InstalledCacheBudget)"
+    $tuningPath = Join-Path $rootPath 'SunshineDualScreen\config\eglantine-sds-lab.json'
+    $note = ''
+    if ((Test-Path -LiteralPath $tuningPath) -and
+        (Get-Content -LiteralPath $tuningPath -Raw | ConvertFrom-Json).SplitBudget -eq $true) {
+        $note = ' (option 9 limits images to at most 1024 MiB per seat)'
+    }
+    Write-Host "NVN storage cache: $(Get-InstalledCacheBudget)$note"
 }
 
-function Set-GraphicsTest([string]$Choice) {
+function Set-GraphicsTest([string]$Choice, [int]$Seat = 0, [string]$Edit = '') {
     Assert-EglantineClosed
     $null = New-Item -ItemType Directory -Path $backupRoot -Force
     $lockPath = Join-Path $backupRoot 'settings.lock'
@@ -245,6 +251,33 @@ function Set-GraphicsTest([string]$Choice) {
         $gameLock = Open-SdsGameLock
         $states = @($profiles | ForEach-Object { Get-ConfigState $_ })
         $values = @(switch ($Choice) {
+            'Seat' {
+                if ($Seat -notin 1,2) { throw 'Invalid seat.' }
+                $one = [ordered]@{}
+                switch ($Edit) {
+                    'H' { $one.graphics_path = '0' }
+                    'E' { $one.graphics_path = '1' }
+                    'F' { $one.frame_gen = 'true' }
+                    'G' { $one.frame_gen = 'false' }
+                    { $_ -in '1','2','3' } {
+                        $one.resolution_setup = $Edit
+                        $one.nx2_render_target = '0'
+                    }
+                    { $_ -in '4','5' } {
+                        $v = $states[$Seat-1].Values
+                        if ($v.graphics_path -ne '0' -or $v['graphics_path\default'] -ne 'false') {
+                            throw 'Select H for NVN first, or use a scale (1-3) with Emulated GPU.'
+                        }
+                        $one.nx2_render_target = if ($Edit -eq '4') { '1' } else { '2' }
+                        $one.resolution_setup = '3'
+                    }
+                    default { throw 'Invalid seat setting.' }
+                }
+                foreach ($name in @($one.Keys)) { $one["$name\default"] = 'false' }
+                foreach ($number in 1,2) {
+                    if ($number -eq $Seat) { ,$one } else { ,([ordered]@{}) }
+                }
+            }
             'Reference'  { New-PresetValues $presetReference; New-PresetValues $presetReference }
             'NoFrameGen' { New-PresetValues $presetNvn; New-PresetValues $presetNvn }
             'P2Emulated' { New-PresetValues $presetNvn; New-PresetValues $presetEmulated }
@@ -324,6 +357,23 @@ function Set-GraphicsTest([string]$Choice) {
     }
 }
 
+function Edit-OneSeat([int]$Seat) {
+    $label = if ($Seat -eq 1) { 'Odin' } else { 'Magmi' }
+    while ($true) {
+        Show-Current
+        Write-Host "P$Seat $label only. The other profile stays unchanged."
+        Write-Host 'H  NVN (VTX-HLE)     E  Emulated GPU    (renderer only)'
+        Write-Host '1  0.5x             2  0.75x           3  1x'
+        Write-Host '4  NVN 720p         5  NVN 1080p'
+        Write-Host 'F  Frame gen ON     G  Frame gen OFF   Q  Back'
+        $edit = (Read-Host 'Choose one setting').Trim().ToUpperInvariant()
+        if ($edit -eq 'Q') { return }
+        try { Set-GraphicsTest 'Seat' $Seat $edit } catch { Write-Warning $_.Exception.Message }
+    }
+}
+
+if ($Action -eq 'Odin') { Edit-OneSeat 1; return }
+if ($Action -eq 'Magmi') { Edit-OneSeat 2; return }
 if ($Action -eq 'Show') { Show-Current; return }
 if ($Action -eq 'CacheBudget') { Set-NvnCacheBudget $BudgetMiB; return }
 if ($Action -eq 'AutoCache') { Set-NvnCacheBudget 0; return }
@@ -345,15 +395,18 @@ while ($true) {
     Write-Host '4  P1 Emulated GPU 0.75x, P2 NVN 720p, frame gen OFF'
     Write-Host '5  Both NVN 0.5x (experimental), frame gen OFF'
     Write-Host '6  Set NVN storage cache budget for both seats (default 1536 MiB)'
-    Write-Host '7  Restore automatic NVN cache budget'
+    Write-Host '7  Remove manual NVN cache override'
     Write-Host '8  Switch only P1 to Emulated GPU, keep current scale and frame gen'
+    Write-Host 'A  Edit Odin only    B  Edit Magmi only'
     Write-Host 'M  Save a memory snapshot'
     Write-Host 'R  Restore the original graphics settings'
     Write-Host 'Q  Back to SDS settings'
     $selection = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($selection -eq 'Q') { break }
     try {
-        if ($selection -eq 'M') {
+        if ($selection -eq 'A') { Edit-OneSeat 1 }
+        elseif ($selection -eq 'B') { Edit-OneSeat 2 }
+        elseif ($selection -eq 'M') {
             & (Join-Path $PSScriptRoot 'Check-NX-Memory.ps1') -Root $rootPath
         } elseif ($selection -eq '6') {
             $typed = (Read-Host 'Cache budget per NVN seat in MiB (Enter for 1536)').Trim()
@@ -367,7 +420,7 @@ while ($true) {
         } elseif ($choices.ContainsKey($selection)) {
             Set-GraphicsTest $choices[$selection]
         } else {
-            Write-Host 'Choose 1-8, M, R, or Q.'
+            Write-Host 'Choose 1-8, A, B, M, R, or Q.'
         }
     } catch { Write-Warning $_.Exception.Message }
 }

@@ -1,6 +1,7 @@
 param(
     [ValidateRange(1,32)][int]$Jobs = 4,
     [switch]$Explain,
+    [ValidateRange(0,100000)][int]$MaxSteps = 0,
     [switch]$Reconfigure
 )
 
@@ -9,6 +10,7 @@ $commit = 'c627f65fb3a63d90b5db27df540c524c05e1f86d'
 $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-v1.2.1.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Room-Routing.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Dual.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
@@ -79,21 +81,49 @@ $revision = & $git -C $source rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -ne $commit) {
     throw "Expected Eglantine v1.2.1 commit $commit in $source."
 }
-# Normalize each patch for the LF-only upstream checkout.
+# Compose patches in a disposable index. Older SDS patches touch some of the
+# same lines. Checking those independently fails on an already upgraded tree.
+$normalized = @()
 foreach ($patch in $patches) {
     $patchName = [IO.Path]::GetFileNameWithoutExtension($patch)
     $normalizedPatch = Join-Path $buildRoot "$patchName.lf.patch"
     $patchText = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
     [IO.File]::WriteAllText($normalizedPatch, $patchText, [Text.UTF8Encoding]::new($false))
-    $patchAlreadyApplied = & {
-        $PSNativeCommandUseErrorActionPreference = $false
-        & $git -c core.autocrlf=false -C $source apply --reverse --check --quiet $normalizedPatch
-        $LASTEXITCODE -eq 0
+    $normalized += $normalizedPatch
+}
+
+$combined = Join-Path $buildRoot 'sds-combined.lf.patch'
+$oldIndex = $env:GIT_INDEX_FILE
+$isolatedIndex = Join-Path $buildRoot ('index-' + [Guid]::NewGuid().ToString('N'))
+$gitAtSource = @('-c','core.autocrlf=false','-C',$source)
+try {
+    $env:GIT_INDEX_FILE = $isolatedIndex
+    Invoke-BuildTool $git ($gitAtSource + @('read-tree','HEAD'))
+    foreach ($path in $normalized) {
+        Invoke-BuildTool $git ($gitAtSource + @('apply','--cached',$path))
     }
-    if (!$patchAlreadyApplied) {
-        Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply','--check',$normalizedPatch)
-        Invoke-BuildTool $git @('-c','core.autocrlf=false','-C',$source,'apply',$normalizedPatch)
+    Invoke-BuildTool $git ($gitAtSource + @('diff','--cached','--no-ext-diff','--binary',"--output=$combined",'HEAD'))
+} finally {
+    if ($null -eq $oldIndex) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
+    else { $env:GIT_INDEX_FILE = $oldIndex }
+    Remove-Item -LiteralPath $isolatedIndex -Force -ErrorAction SilentlyContinue
+}
+
+function Test-Applied([string]$Path) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $git @gitAtSource apply --reverse --check --quiet $Path
+    return ($LASTEXITCODE -eq 0)
+}
+if (Test-Applied $combined) {
+    Write-Host 'All SDS patches already applied. Source timestamps preserved.'
+} else {
+    foreach ($path in $normalized) {
+        if (Test-Applied $path) { continue }
+        Invoke-BuildTool $git ($gitAtSource + @('apply','--check',$path))
+        Invoke-BuildTool $git ($gitAtSource + @('apply',$path))
+        Write-Host "Applied $([IO.Path]::GetFileName($path))"
     }
+    if (!(Test-Applied $combined)) { throw 'SDS patch stack did not verify. Build stopped.' }
 }
 
 # Use the standalone SDL target with the upstream Windows ABI and bundled libraries.
@@ -161,22 +191,33 @@ if ($cached.Count) {
     }
 }
 
-if ($Explain) {
+if ($Explain -or $MaxSteps) {
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        throw 'There is no Ninja graph to inspect. Run the regular build once first.'
+        throw 'No Ninja graph to inspect. A first build needs a regular Build.bat run.'
     }
     if ($reasons.Count) {
-        Write-Host "The next normal build will configure CMake because $($reasons -join '; ')."
-        Write-Host 'The preview below uses the currently generated graph.'
+        Write-Host "Configuration mismatch: $($reasons -join '; '). Preview is for the existing graph."
     }
-    Write-Host 'Ninja dry run. Source patches have been checked and applied as needed.'
-    & {
+    $report = Join-Path $buildRoot 'ninja-explain.txt'
+    $plan = @(& {
         $ErrorActionPreference = 'Continue'
         $PSNativeCommandUseErrorActionPreference = $false
+        $env:NINJA_STATUS = '[%f/%t] '
         & $ninja -C $build -n -d explain yuzu-cmd 2>&1 | ForEach-Object { $_.ToString() }
         if ($LASTEXITCODE -ne 0) { throw "Ninja preview exited with code $LASTEXITCODE." }
+    })
+    $plan | Set-Content -LiteralPath $report -Encoding UTF8
+    $tasks = @($plan | Where-Object { $_ -match '^\[\d+/\d+\]' })
+    $regen = @($plan | Where-Object { $_ -match 'Re-running CMake|regenerate-during-build|rebuilding.*build\.ninja' })
+    $idle = $plan -match 'no work to do'
+    Write-Host "Ninja preview: $($tasks.Count) steps. Full explanation: $report"
+    $tasks | Select-Object -First 16 | ForEach-Object { Write-Host $_ }
+    if ($idle) { Write-Host 'Ninja reports no work to do.' }
+    if ($regen.Count) { Write-Warning 'Ninja may regenerate the graph. This estimate is incomplete.' }
+    if ($Explain) { return }
+    if ($reasons.Count -or $regen.Count -or (!$tasks.Count -and !$idle) -or $tasks.Count -gt $MaxSteps) {
+        throw "Incremental guard stopped before compiling. Limit $MaxSteps. Inspect $report and the configuration message."
     }
-    return
 }
 
 if ($reasons.Count) {
@@ -207,5 +248,6 @@ Copy-Item -LiteralPath $exe -Destination $exePath -Force
 $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
 Set-Content -LiteralPath (Join-Path $payload 'eden-cli.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'upstream-commit.txt') -Value $commit -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $payload 'sds-dual-v2.sha256') -Value $hash -Encoding ASCII
 Write-Host "Built $exePath"
 Write-Host "SHA-256 $hash"

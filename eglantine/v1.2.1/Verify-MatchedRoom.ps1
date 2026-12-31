@@ -18,8 +18,44 @@ $roomPort = 24873
     $held = [Diagnostics.Stopwatch]::new()
     foreach ($runner in $runners) {if ($runner.HasExited) {Note "Native runner exited with $($runner.ExitCode)"}}
 '@
+$fixture = $fixture.Replace("`r`n", "`n")
 foreach ($initial in $fixture, ($fixture.Replace("`n", "`r`n"))) {
     $patched = ConvertTo-MatchedSdsLauncher $initial
+    $old = ConvertTo-BaseSdsLauncher $initial
+    if ((ConvertTo-MatchedSdsLauncher $old) -cne $patched -or !$patched.Contains('SDS_NVN_WORKERS')) {
+        throw 'The v1 launcher did not migrate to dual tuning.'
+    }
+    # Exercise the emitted environment block without starting any game processes.
+    $begin = $patched.IndexOf('# Set explicit 0/1 flags')
+    $end = $patched.IndexOf('if ($sdsTuning.PipelineWorkers)', $begin)
+    $block = [scriptblock]::Create($patched.Substring($begin, $end - $begin))
+    & {
+        function Note([string]$Line) {}
+        $seat = 1
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $sdsTuning = [pscustomobject]@{
+            PipelineWorkers=$false; PressureEviction=$false; MatchDynamic=$false
+            NvnWorkers=$false; GentleEviction=$false; SplitBudget=$false; LowHints=$false
+        }
+        & $block
+        $names = @('SDS_CAP_PIPELINE_BUILDERS','SDS_PRESSURE_PIPELINE_EVICTION',
+                   'SDS_MATCH_MKW_FPS','SDS_NVN_WORKERS','SDS_GENTLE_EVICTION',
+                   'SDS_SPLIT_NVN_BUDGET','SDS_PACING_HINTS')
+        foreach ($name in $names) {
+            if ($info.EnvironmentVariables[$name] -ne '0') { throw "Expected $name OFF" }
+        }
+        foreach ($setting in $sdsTuning.PSObject.Properties) { $setting.Value = $true }
+        & $block
+        foreach ($name in $names) {
+            $expected = if ($name -eq 'SDS_PRESSURE_PIPELINE_EVICTION') { '0' } else { '1' }
+            if ($info.EnvironmentVariables[$name] -ne $expected) { throw "Incorrect value for $name" }
+        }
+        $sdsTuning.GentleEviction = $false
+        & $block
+        if ($info.EnvironmentVariables['SDS_PRESSURE_PIPELINE_EVICTION'] -ne '1') {
+            throw 'Legacy pressure eviction test failed.'
+        }
+    }
     if ((ConvertTo-MatchedSdsLauncher $patched) -cne $patched) { throw 'Launcher upgrade was not idempotent.' }
     $tokens = $null
     $errorsFound = $null

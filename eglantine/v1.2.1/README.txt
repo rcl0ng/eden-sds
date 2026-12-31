@@ -20,7 +20,17 @@ the room comparison with frame generation off and keep render settings
 the same in both runs. Existing seat configs supply the NVN/Emulated GPU
 choice, render scale, and memory cap. Press R with both games closed.
 
-Performance options start off:
+A opens Odin (P1), B opens Magmi (P2). H selects NVN (VTX-HLE) and
+E selects Emulated GPU. These keys change the renderer alone. Select
+1/2/3 for 0.5x, 0.75x or 1x, or 4/5 for the NVN 720p or 1080p targets.
+F/G inside a seat edit only that profile. Q returns to the main menu.
+V retains the joint presets, NVN cache controls and original graphics
+restore. S retains all startup modes including worker limits, delay and
+combined tests. M reports memory. Values shown are requested settings.
+Close the game windows before editing. The menu records settings for
+the next launch. Existing saved options survive a launcher upgrade.
+
+Performance options start off on a new installation.
 1  P1 visual readiness launch delay. Start P2 after 120 accepted Vulkan
    presents on P1, or after waiting 45 seconds. This approximates visual
    readiness. It does not identify the title menu.
@@ -36,10 +46,31 @@ Performance options start off:
    path, GPU and driver. It excludes opaque driver pipeline binaries.
    Turn on before the first clean run. Existing caches are kept.
 
+6  Request the same built-in dynamic FPS mode on both Vulkan paths for
+   Mario Kart World. This uses the original loader checks. An explicit
+   fixed 30 FPS setting in a profile still takes priority. Check both
+   game logs for the actual result. Generated frames remain independent.
+7  Limit NVN workers per seat. At most 4 async compilers, 1 helper and
+   2/3/4 program warmup workers in normal/light/loading phases. Loader,
+   movie, part and optimization pools are capped separately. S and option
+   2 still control the generic pools. Cold loading can take longer.
+8  Emulated GPU only. Retain normal age thresholds, retire at most 64 cold
+   pipelines per pass. Options 4 and 8 are mutually exclusive. Earlier
+   builds could silently enable 2 and 4 while OFF. Both now default off.
+9  Two fixed NVN cache shares. Per seat, cap the adaptive image target
+   at 1024 MiB and pool mirrors at 512 MiB. Lower image limits still win.
+   No borrowing or driver memory cap. An Emulated GPU seat does not use
+   these NVN limits. Smaller caches may cause more uploads.
+10 Windows hint experiment. Pace voluntary cold hints under moderate
+   pressure after 64 MiB per worker per 250 ms, completing whole ranges.
+   Below 1 GiB available, keep upstream behavior. Logs report attempted
+   and skipped hint bytes and worst call time, not disk I/O or page faults.
+   This can increase resident RAM. Windows page file settings are untouched.
+
 The report files are under SunshineDualScreen\config\eglantine-sessions.
 Each session has per-seat socket logs. Matched mode adds a room relay log.
 The traces log timestamps and packet metadata with capped event counts.
-Start with matched room vs. legacy room and all five options off. Use the
+Start with matched room vs. legacy room and all ten options off. Use the
 same Peach selection in each run and retain the correlated log directory.
 
 Build.ps1 compiles pinned Eglantine v1.2.1 from source on Windows x64 with
@@ -51,6 +82,13 @@ reuses the existing CMake configuration when its paths and options match.
 Ninja still regenerates the build graph if a CMake input changes.
 Run Build.bat -Explain to apply pending SDS patches and preview Ninja
 steps and their rebuild reasons without compiling or replacing Payload.
+For an existing Windows checkout run Build.bat -Jobs 3 -MaxSteps 40.
+This previews the graph and proceeds only for a compatible configuration
+and a small plan. The threshold checks the preview, not changes during
+compilation. See _build/ninja-explain.txt if the guard stops. A new
+checkout requires a normal build without the guard. Do not delete _build.
 Use Build.bat -Reconfigure to regenerate CMake explicitly.
+Install.bat verifies the payload and dual build stamp before deployment.
+Use the SDS-Settings.bat in this kit after installing the new executable.
 
 VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)

@@ -1,4 +1,4 @@
-function ConvertTo-MatchedSdsLauncher([string]$Source) {
+function ConvertTo-BaseSdsLauncher([string]$Source) {
     if ($Source.Contains('# SDS matched Eglantine launcher v1')) { return $Source }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
@@ -122,5 +122,48 @@ $readyPath = Join-Path $traceFolder 'p1.ready'
     }
     if ($server.HasExited) { Note "Sunshine exited with $($server.ExitCode)" }
 '@
+    return $text.Replace("`n", $newline)
+}
+
+function ConvertTo-MatchedSdsLauncher([string]$Source) {
+    $base = ConvertTo-BaseSdsLauncher $Source
+    if ($base.Contains('# SDS dual tuning v2')) { return $base }
+    $newline = if ($base.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $base.Replace("`r`n", "`n")
+    $defaults = @'
+    # SDS dual tuning v2
+    MatchDynamic = $false
+    NvnWorkers = $false
+    GentleEviction = $false
+    SplitBudget = $false
+    LowHints = $false
+'@
+    $envBlock = @'
+        # Set explicit 0/1 flags for each native process, including legacy switches.
+        $dualFlags = [ordered]@{
+            SDS_CAP_PIPELINE_BUILDERS = $sdsTuning.PipelineWorkers
+            SDS_PRESSURE_PIPELINE_EVICTION = ($sdsTuning.PressureEviction -and !$sdsTuning.GentleEviction)
+            SDS_MATCH_MKW_FPS = $sdsTuning.MatchDynamic
+            SDS_NVN_WORKERS = $sdsTuning.NvnWorkers
+            SDS_GENTLE_EVICTION = $sdsTuning.GentleEviction
+            SDS_SPLIT_NVN_BUDGET = $sdsTuning.SplitBudget
+            SDS_PACING_HINTS = $sdsTuning.LowHints
+        }
+        foreach ($flag in $dualFlags.GetEnumerator()) {
+            $value = [string][int][bool]$flag.Value
+            $info.EnvironmentVariables[$flag.Key] = $value
+            Note "P$seat $($flag.Key)=$value"
+        }
+'@
+    $before = '    ReadOnlySeed = $false'
+    $anchor = '        if ($sdsTuning.PipelineWorkers) {'
+    foreach ($token in $before,$anchor) {
+        $pos = $text.IndexOf($token, [StringComparison]::Ordinal)
+        if ($pos -lt 0 -or $pos -ne $text.LastIndexOf($token, [StringComparison]::Ordinal)) {
+            throw "Cannot safely upgrade the matched-room launcher. Check this line: $token"
+        }
+    }
+    $text = $text.Replace($before, $before + "`n" + $defaults.Replace("`r`n","`n"))
+    $text = $text.Replace($anchor, $envBlock.Replace("`r`n","`n") + "`n" + $anchor)
     return $text.Replace("`n", $newline)
 }

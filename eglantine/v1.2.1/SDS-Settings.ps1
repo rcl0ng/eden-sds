@@ -18,6 +18,11 @@ $options = [ordered]@{
     BackgroundShaders = 'Share one background shader slot'
     PressureEviction = 'Evict cold pipelines earlier under memory pressure'
     ReadOnlySeed = 'Seed empty Emulated GPU caches from a completed run'
+    MatchDynamic = 'Match Mario Kart World dynamic FPS (respects fixed 30)'
+    NvnWorkers = 'Limit NVN compile and warmup pools'
+    GentleEviction = 'Emulated GPU gentle eviction (64 per pass)'
+    SplitBudget = 'Split NVN cache targets (1024 MiB images + 512 MiB mirrors each)'
+    LowHints = 'Pace Windows cold hints and log call times'
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
@@ -33,6 +38,7 @@ function Read-SdsSettings {
         $value = if ($saved) { $saved.PSObject.Properties[$key] }
         $settings[$key] = [bool]($value -and $value.Value -eq $true)
     }
+    if ($settings.GentleEviction) { $settings.PressureEviction = $false }
     return $settings
 }
 
@@ -108,20 +114,21 @@ while ($true) {
     $settings = Read-SdsSettings
     Write-Host ''
     Write-Host 'SDS Eglantine settings for the next launch'
-    for ($i = 0; $i -lt 5; $i++) {
+    $dual = Select-String -LiteralPath $launcher -SimpleMatch '# SDS dual tuning v2' -Quiet
+    if (!$dual) { Write-Warning 'Run the new Build.bat and Install.bat before enabling 6-10.' }
+    for ($i = 0; $i -lt 10; $i++) {
         $key = $keys[$i]
         $status = if ($settings[$key]) { 'ON' } else { 'OFF' }
         Write-Host "$($i + 1)  $($options[$key]) [$status]"
     }
     $mode = if ($settings.LegacyRoom) { 'Legacy' } else { 'Matched' }
     Write-Host "R  Switch room [$mode]"
-    for ($i = 0; $i -lt $profiles.Count; $i++) {
-        $profile = Get-Content -LiteralPath $profiles[$i] -Raw
-        $body = $renderer.Match($profile).Groups['body'].Value
-        $status = if ($body -match '(?im)^\s*frame_gen\s*=\s*true\s*$' -and
-                      $body -match '(?im)^\s*frame_gen\\default\s*=\s*false\s*$') { 'ON' } else { 'OFF' }
-        Write-Host "   P$($i + 1) frame gen [$status]"
-    }
+    try {
+        & (Join-Path $PSScriptRoot 'NX-Graphics-Tests.ps1') -Root $rootPath -Action Show
+        & (Join-Path $PSScriptRoot 'Multi-Instance-Tests.ps1') -Root $rootPath -Action Show
+    } catch { Write-Warning $_.Exception.Message }
+    Write-Host 'A  Odin   (P1) renderer, resolution or frame gen'
+    Write-Host 'B  Magmi  (P2) renderer, resolution or frame gen'
     Write-Host 'F  Turn frame gen ON on both seats'
     Write-Host 'G  Turn frame gen OFF on both seats'
     Write-Host 'V  Graphics presets and NVN cache budget'
@@ -131,17 +138,23 @@ while ($true) {
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($choice -eq 'Q') { break }
     $helper = switch ($choice) {
+        'A' { 'NX-Graphics-Tests.ps1' }
+        'B' { 'NX-Graphics-Tests.ps1' }
         'V' { 'NX-Graphics-Tests.ps1' }
         'S' { 'Multi-Instance-Tests.ps1' }
         'M' { 'Check-NX-Memory.ps1' }
     }
     if ($helper) {
-        try { & (Join-Path $PSScriptRoot $helper) -Root $rootPath }
+        $extra = @{}
+        if ($choice -in 'A','B') {
+            $extra.Action = if ($choice -eq 'A') { 'Odin' } else { 'Magmi' }
+        }
+        try { & (Join-Path $PSScriptRoot $helper) -Root $rootPath @extra }
         catch { Write-Warning $_.Exception.Message }
         continue
     }
-    if ($choice -notmatch '^[1-5RFG]$') {
-        Write-Host 'Choose 1-5, R, F, G, V, S, M, or Q.'
+    if ($choice -notmatch '^(?:[1-9RFG]|10)$') {
+        Write-Host 'Choose 1-10, A, B, R, F, G, V, S, M, or Q.'
         continue
     }
     $lock = $null
@@ -155,7 +168,10 @@ while ($true) {
         } else {
             $settings = Read-SdsSettings
             $key = if ($choice -eq 'R') { 'LegacyRoom' } else { $keys[([int]$choice) - 1] }
+            if (!$dual -and $key -in $keys[5..9]) { throw 'Install the dual tuning build first.' }
             $settings[$key] = !$settings[$key]
+            if ($settings[$key] -and $key -eq 'GentleEviction') { $settings.PressureEviction = $false }
+            if ($settings[$key] -and $key -eq 'PressureEviction') { $settings.GentleEviction = $false }
             Save-SdsSettings $settings
         }
     } catch {
