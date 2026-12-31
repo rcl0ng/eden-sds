@@ -39,9 +39,85 @@ jobs:
             throw "Vulkan SDK setup did not provide glslangValidator at $sdk."
           }
 
+      - name: Identify the Ninja cache
+        id: ninja-key
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:GITHUB_WORKSPACE 'eglantine/v1.2.1'
+          $patches = @(Get-ChildItem -LiteralPath $kit -Filter 'Eglantine-SDS*.patch' -File |
+            Sort-Object Name | ForEach-Object {
+              [ordered]@{ Name = $_.Name; Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+            })
+          $fingerprint = {
+            param([string]$Text)
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          }
+          $environment = "$env:ImageOS|$env:ImageVersion|$env:GITHUB_WORKSPACE|c627f65fb3a63d90b5db27df540c524c05e1f86d|VulkanSDK-1.4.341.1"
+          $prefix = "sds-ninja-v1-$env:RUNNER_ARCH-$(& $fingerprint $environment)"
+          $manifest = ConvertTo-Json -InputObject $patches -Compress
+          "prefix=$prefix" >> $env:GITHUB_OUTPUT
+          "key=$prefix-$(& $fingerprint $manifest)" >> $env:GITHUB_OUTPUT
+          $manifest | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sds-ninja-patches.json')
+
+      - name: Restore Ninja checkout and objects
+        id: ninja-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: eglantine/v1.2.1/_build
+          key: ${{ steps.ninja-key.outputs.key }}
+          restore-keys: ${{ steps.ninja-key.outputs.prefix }}-
+
+      - name: Check restored source compatibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'eglantine/v1.2.1/_build'
+          $manifest = Join-Path $buildRoot 'sds-ci-patches.json'
+          $expected = Join-Path $env:RUNNER_TEMP 'sds-ninja-patches.json'
+          if (Test-Path -LiteralPath $buildRoot -PathType Container) {
+            $compatible = (Test-Path -LiteralPath $manifest -PathType Leaf) -and
+                          (Test-Path -LiteralPath (Join-Path $buildRoot 'Eglantine/.git') -PathType Container) -and
+                          (Test-Path -LiteralPath (Join-Path $buildRoot 'win-x64/build.ninja') -PathType Leaf)
+            if ($compatible) {
+              $previous = @(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json)
+              $next = @(Get-Content -LiteralPath $expected -Raw | ConvertFrom-Json)
+              $nextByName = @{}
+              foreach ($patch in $next) { $nextByName[$patch.Name] = $patch.Hash }
+              $compatible = $previous.Count -gt 0 -and @(
+                $previous | Where-Object { $nextByName[$_.Name] -ne $_.Hash }
+              ).Count -eq 0
+            }
+            if ($compatible) {
+              Write-Host 'Using the cached source, build graph and Ninja objects.'
+              '- Ninja cache: compatible checkout restored.' >> $env:GITHUB_STEP_SUMMARY
+            } else {
+              Write-Host 'The restored workspace is incomplete or has a changed or removed patch. Building from a fresh checkout.'
+              Remove-Item -LiteralPath $buildRoot -Recurse -Force
+              '- Ninja cache: discarded an incompatible checkout.' >> $env:GITHUB_STEP_SUMMARY
+            }
+          } else {
+            '- Ninja cache: miss. This run will seed the cache.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
       - name: Build Eglantine SDL CLI
         shell: pwsh
-        run: ./eglantine/v1.2.1/Build.ps1 -Jobs 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          ./eglantine/v1.2.1/Build.ps1 -Jobs 3
+          "- First build: $($timer.Elapsed.ToString('hh\:mm\:ss'))." >> $env:GITHUB_STEP_SUMMARY
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'sds-ninja-patches.json') `
+            -Destination './eglantine/v1.2.1/_build/sds-ci-patches.json' -Force
+
+      - name: Measure a warm Ninja rebuild
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          ./eglantine/v1.2.1/Build.ps1 -Jobs 3
+          "- Warm build on the same runner: $($timer.Elapsed.ToString('hh\:mm\:ss'))." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Verify matched room and installer scripts
         shell: pwsh
@@ -68,6 +144,14 @@ jobs:
           name: SDS-Eglantine-Matched-Room-Windows-x64
           path: SDS-Eglantine-Matched-Room-Windows-x64.zip
           if-no-files-found: error
+
+      - name: Save the Ninja checkout and objects
+        if: success() && steps.ninja-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: eglantine/v1.2.1/_build
+          key: ${{ steps.ninja-key.outputs.key }}
 
       - uses: actions/upload-artifact@v4
         if: failure()
