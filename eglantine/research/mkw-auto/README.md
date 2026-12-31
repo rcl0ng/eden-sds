@@ -25,3 +25,17 @@ To run the standalone probe on a C11 host:
     ./fps_auto_probe startup
 
 At the pinned revision the expected outputs are `3 0 1`, `2`, and `4 1`.
+
+## Read-only hook check on a loose dump
+
+If the matching 1.8.0 dump already has a loose `exefs\main`, run:
+
+    py -3 inspect_mkw_hooks.py "D:\path\to\exefs\main"
+
+The checker accepts the build ID observed on both SDS seats. It reads the
+existing NSO, resolves the relative relocation records for the update slot
+and scene entry slots, and prints JSON. An executable target that is shared
+by two scenes is a reason to distinguish them at the vtable slot rather than
+by function address. The checker does not establish which scenes execute
+during a wireless race. Keep the game file local. The JSON contains module
+offsets and checks with no game bytes, keys or save data.
