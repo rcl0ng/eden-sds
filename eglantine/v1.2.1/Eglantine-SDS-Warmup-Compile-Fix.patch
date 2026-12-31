@@ -1,0 +1,12 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -1461,7 +1461,7 @@
+         vulkan_pipeline_cache_filename.clear();
+         return;
+     }
+-    const bool warm_mkw = title_id == Settings::MarioKartWorldProgramId &&
++    const bool warm_mkw = title_id == Common::GameIds::MarioKartWorldProgramId &&
+                           Common::Sds::Enabled("SDS_WARM_MKW_SHADERS");
+     if (warm_mkw) {
+         LOG_INFO(Render_Vulkan, "SDS Mario Kart World cache warmup enabled");

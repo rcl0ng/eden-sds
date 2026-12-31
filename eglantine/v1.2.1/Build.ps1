@@ -13,6 +13,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Dual.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Session-Performance.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Auto-Graphics.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Warmup-Compile-Fix.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
