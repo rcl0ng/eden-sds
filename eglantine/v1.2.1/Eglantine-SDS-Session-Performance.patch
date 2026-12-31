@@ -1,0 +1,106 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index d01c584..90ee2e2 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -1411,6 +1411,11 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         vulkan_pipeline_cache_filename.clear();
+         return;
+     }
++    const bool warm_mkw = title_id == Settings::MarioKartWorldProgramId &&
++                          Common::Sds::Enabled("SDS_WARM_MKW_SHADERS");
++    if (warm_mkw) {
++        LOG_INFO(Render_Vulkan, "SDS Mario Kart World cache warmup enabled");
++    }
+     const auto cache_path = [&](std::string_view stem) {
+         return base_dir / fmt::format("{}.mythos.bin", stem);
+     };
+@@ -1587,7 +1592,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+             std::scoped_lock lock{state.mutex};
+             disk_pipelines.insert(hash);
+         }
+-        if (!PreloadAllPipelines() &&
++        // Keep the existing used-pipeline policy under pressure. Allow extra replay
++        // only during a deliberate warmup, with a bounded startup build queue.
++        const bool warm_extra = warm_mkw && queued_graphics < 512 && !Common::MemoryIsLow();
++        if (!PreloadAllPipelines() && !warm_extra &&
+             (used_pipelines.empty() ? queued_graphics >= MaxPipelinesWithoutUsedList
+                                     : !used_pipelines.contains(hash))) {
+             ++skipped_pipelines;
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index c796419..32c08fa 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -15,6 +15,7 @@
+ #include "common/settings.h"
+ #include "common/thread.h"
+ #include "core/frontend/emu_window.h"
++#include "common/sds_dual.h"
+ #include "video_core/renderer_vulkan/present/free_frame_queue.h"
+ #ifdef HAS_LSFG
+ #include "video_core/renderer_vulkan/present/lsfg_common.h"
+@@ -601,6 +602,11 @@ void PresentManager::SetImageCount() {
+ #else
+     image_count = std::min<size_t>(swapchain.GetImageCount(), MAX_FRAMES_IN_FLIGHT);
+ #endif
++    // Bound the intermediate frame pool without changing the swapchain image count.
++    static const bool low_latency = Common::Sds::Enabled("SDS_LOW_LATENCY");
++    if (low_latency) {
++        image_count = std::min<size_t>(image_count, 2);
++    }
+     swapchain_image_count = swapchain.GetImageCount();
+     swapchain_image_format = swapchain.GetImageFormat();
+ }
+diff --git a/src/video_core/renderer_vulkan/vk_texture_cache.cpp b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+index 1770357..cbe823f 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_cache.cpp
+@@ -26,6 +26,8 @@
+ #include "common/game_presets.h"
+ #include "common/literals.h"
+ #include "common/settings.h"
++#include "common/host_memory.h"
++#include "common/sds_dual.h"
+ 
+ #include "video_core/renderer_vulkan/vk_texture_cache.h"
+ #include "video_core/renderer_vulkan/vk_astc_decode_pool.h"
+@@ -3159,6 +3161,8 @@ void TextureCacheRuntime::RecycleImage(Image& image, u64 completed_tick) {
+ }
+ 
+ void TextureCacheRuntime::TickFrame() {
++    static const bool reclaim_idle = Common::Sds::Enabled("SDS_RAM_SAVERS");
++    const bool ram_pressure = reclaim_idle && Common::MemoryIsLow();
+     if (ImageAllocationReuseEnabled()) {
+         const u32 pressure_events = MemoryPressureEvents();
+         if (pressure_events != allocation_pool_pressure_events) {
+@@ -3172,25 +3176,25 @@ void TextureCacheRuntime::TickFrame() {
+                 allocation_pool_pressure_frames = 60;
+             }
+         }
+-        image_allocation_pool.Tick(allocation_pool_pressure_frames != 0);
++        image_allocation_pool.Tick(ram_pressure || allocation_pool_pressure_frames != 0);
+         if (allocation_pool_pressure_frames != 0) {
+             --allocation_pool_pressure_frames;
+         }
+     }
+-    static constexpr u32 MAX_UNUSED_SCRATCH_FRAMES = 60;
+-    std::erase_if(transcode_scratch, [this](TranscodeScratch& t) {
++    const u32 max_unused_scratch_frames = ram_pressure ? 15 : 60;
++    std::erase_if(transcode_scratch, [this, max_unused_scratch_frames](TranscodeScratch& t) {
+         if (!scheduler.IsFree(t.tick)) {
+             t.unused_frames = 0;
+             return false;
+         }
+-        return ++t.unused_frames > MAX_UNUSED_SCRATCH_FRAMES;
++        return ++t.unused_frames > max_unused_scratch_frames;
+     });
+-    std::erase_if(msaa_scratch_images, [this](MsaaScratchImage& scratch) {
++    std::erase_if(msaa_scratch_images, [this, max_unused_scratch_frames](MsaaScratchImage& scratch) {
+         if (!scheduler.IsFree(scratch.tick)) {
+             scratch.unused_frames = 0;
+             return false;
+         }
+-        return ++scratch.unused_frames > MAX_UNUSED_SCRATCH_FRAMES;
++        return ++scratch.unused_frames > max_unused_scratch_frames;
+     });
+     std::erase_if(pending_resolve_shadows, [this](const auto& pending) {
+         return scheduler.IsFree(pending.first);

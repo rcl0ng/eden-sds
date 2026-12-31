@@ -26,7 +26,7 @@ foreach ($initial in $fixture, ($fixture.Replace("`n", "`r`n"))) {
         throw 'The v1 launcher did not migrate to dual tuning.'
     }
     # Exercise the emitted environment block without starting any game processes.
-    $begin = $patched.IndexOf('# Set explicit 0/1 flags')
+    $begin = $patched.IndexOf('$info.EnvironmentVariables[''SDS_RAM_SAVERS'']')
     $end = $patched.IndexOf('if ($sdsTuning.PipelineWorkers)', $begin)
     $block = [scriptblock]::Create($patched.Substring($begin, $end - $begin))
     & {
@@ -36,11 +36,13 @@ foreach ($initial in $fixture, ($fixture.Replace("`n", "`r`n"))) {
         $sdsTuning = [pscustomobject]@{
             PipelineWorkers=$false; PressureEviction=$false; MatchDynamic=$false
             NvnWorkers=$false; GentleEviction=$false; SplitBudget=$false; LowHints=$false
+            RamSavers=$false; LowLatency=$false; WarmShaders=$false
         }
         & $block
         $names = @('SDS_CAP_PIPELINE_BUILDERS','SDS_PRESSURE_PIPELINE_EVICTION',
                    'SDS_MATCH_MKW_FPS','SDS_NVN_WORKERS','SDS_GENTLE_EVICTION',
-                   'SDS_SPLIT_NVN_BUDGET','SDS_PACING_HINTS')
+                   'SDS_SPLIT_NVN_BUDGET','SDS_PACING_HINTS',
+                   'SDS_RAM_SAVERS','SDS_LOW_LATENCY','SDS_WARM_MKW_SHADERS')
         foreach ($name in $names) {
             if ($info.EnvironmentVariables[$name] -ne '0') { throw "Expected $name OFF" }
         }

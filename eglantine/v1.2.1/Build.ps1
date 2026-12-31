@@ -11,6 +11,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-v1.2.1.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Room-Routing.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Dual.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Session-Performance.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
@@ -92,7 +93,7 @@ foreach ($patch in $patches) {
     $normalized += $normalizedPatch
 }
 
-$combined = Join-Path $buildRoot 'sds-combined.lf.patch'
+$prefixes = @()
 $oldIndex = $env:GIT_INDEX_FILE
 $isolatedIndex = Join-Path $buildRoot ('index-' + [Guid]::NewGuid().ToString('N'))
 $gitAtSource = @('-c','core.autocrlf=false','-C',$source)
@@ -101,8 +102,10 @@ try {
     Invoke-BuildTool $git ($gitAtSource + @('read-tree','HEAD'))
     foreach ($path in $normalized) {
         Invoke-BuildTool $git ($gitAtSource + @('apply','--cached',$path))
+        $prefix = Join-Path $buildRoot ('sds-prefix-{0}.lf.patch' -f ($prefixes.Count + 1))
+        Invoke-BuildTool $git ($gitAtSource + @('diff','--cached','--no-ext-diff','--binary',"--output=$prefix",'HEAD'))
+        $prefixes += $prefix
     }
-    Invoke-BuildTool $git ($gitAtSource + @('diff','--cached','--no-ext-diff','--binary',"--output=$combined",'HEAD'))
 } finally {
     if ($null -eq $oldIndex) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
     else { $env:GIT_INDEX_FILE = $oldIndex }
@@ -114,16 +117,22 @@ function Test-Applied([string]$Path) {
     & $git @gitAtSource apply --reverse --check --quiet $Path
     return ($LASTEXITCODE -eq 0)
 }
-if (Test-Applied $combined) {
+# A later patch can modify the context an earlier patch added. Find the
+# longest verified prefix before trying to apply anything to the checkout.
+$appliedCount = $normalized.Count
+while ($appliedCount -gt 0 -and !(Test-Applied $prefixes[$appliedCount - 1])) {
+    $appliedCount--
+}
+if ($appliedCount -eq $normalized.Count) {
     Write-Host 'All SDS patches already applied. Source timestamps preserved.'
 } else {
-    foreach ($path in $normalized) {
-        if (Test-Applied $path) { continue }
+    for ($i = $appliedCount; $i -lt $normalized.Count; $i++) {
+        $path = $normalized[$i]
         Invoke-BuildTool $git ($gitAtSource + @('apply','--check',$path))
         Invoke-BuildTool $git ($gitAtSource + @('apply',$path))
         Write-Host "Applied $([IO.Path]::GetFileName($path))"
     }
-    if (!(Test-Applied $combined)) { throw 'SDS patch stack did not verify. Build stopped.' }
+    if (!(Test-Applied $prefixes[-1])) { throw 'SDS patch stack did not verify. Build stopped.' }
 }
 
 # Use the standalone SDL target with the upstream Windows ABI and bundled libraries.
@@ -266,6 +275,6 @@ Copy-Item -LiteralPath $exe -Destination $exePath -Force
 $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
 Set-Content -LiteralPath (Join-Path $payload 'eden-cli.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'upstream-commit.txt') -Value $commit -Encoding ASCII
-Set-Content -LiteralPath (Join-Path $payload 'sds-dual-v2.sha256') -Value $hash -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $payload 'sds-session-v3.sha256') -Value $hash -Encoding ASCII
 Write-Host "Built $exePath"
 Write-Host "SHA-256 $hash"

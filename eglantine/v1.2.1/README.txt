@@ -92,3 +92,22 @@ Install.bat verifies the payload and dual build stamp before deployment.
 Use the SDS-Settings.bat in this kit after installing the new executable.
 
 VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)
+
+Session performance controls
+----------------------------
+C  Under low physical RAM, trim completed reusable Vulkan image allocations
+   and shorten the idle lifetime of texture scratch and MSAA buffers.
+D  Cap the intermediate Vulkan presentation buffer pool at two. This can
+   reduce queue depth, but can also limit generated frames or throughput.
+   It is independent of the F/G switches. It is not NVIDIA Reflex.
+W  Warm additional known Mario Kart World Emulated GPU graphics pipelines in
+   both seat profiles during the next ordinary two-seat launch. This allows
+   extra replay while the startup graphics queue is under 512 and RAM is
+   not low. The native program ID selects the game. Empty profiles need a
+   normal run to record pipelines. Recomp's offline shader output is not
+   consumed by Eglantine. Turn W off after the warmup test.
+T  Record rolling memory samples while the room process is running. Writes
+   up to two CSV files of 60 samples each, at about two seconds per sample
+   plus counter query time. L includes them alongside emulator and room
+   logs. GPU columns show dedicated/shared usage, not the driver budget.
+   Windows page reads count system-wide activity.

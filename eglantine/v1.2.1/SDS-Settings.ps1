@@ -23,6 +23,10 @@ $options = [ordered]@{
     GentleEviction = 'Emulated GPU gentle eviction (64 per pass)'
     SplitBudget = 'Split NVN cache targets (1024 MiB images + 512 MiB mirrors each)'
     LowHints = 'Pace Windows cold hints and log call times'
+    RamSavers = 'Reclaim idle Vulkan texture allocations when RAM is low'
+    LowLatency = 'Limit intermediate Vulkan presentation to two frames'
+    WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
+    RollingLogs = 'Record rolling RAM, page reads and GPU memory'
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
@@ -133,6 +137,14 @@ while ($true) {
     Write-Host 'G  Turn frame gen OFF on both seats'
     Write-Host 'V  Graphics presets and NVN cache budget'
     Write-Host 'S  Startup presets and worker counts'
+    $sessionBuild = Select-String -LiteralPath $launcher -SimpleMatch '# SDS session performance v3' -Quiet
+    $sessionKeys = [ordered]@{C='RamSavers'; D='LowLatency'; W='WarmShaders'; T='RollingLogs'}
+    if ($sessionBuild) {
+        foreach ($entry in $sessionKeys.GetEnumerator()) {
+            $status = if ($settings[$entry.Value]) { 'ON' } else { 'OFF' }
+            Write-Host "$($entry.Key)  $($options[$entry.Value]) [$status]"
+        }
+    }
     Write-Host 'M  Capture a memory snapshot'
     Write-Host 'L  Collect latest logs and memory into one ZIP'
     Write-Host 'X  Force-quit SDS and its Eglantine processes'
@@ -158,8 +170,8 @@ while ($true) {
         catch { Write-Warning $_.Exception.Message }
         continue
     }
-    if ($choice -notmatch '^(?:[1-9RFG]|10)$') {
-        Write-Host 'Choose 1-10, A, B, R, F, G, V, S, M, L, X, or Q.'
+    if ($choice -notmatch '^(?:[1-9RFG]|10)$' -and !($sessionBuild -and $sessionKeys.Contains($choice))) {
+        Write-Host 'Choose a key shown in the menu.'
         continue
     }
     $lock = $null
@@ -172,7 +184,9 @@ while ($true) {
             Set-FrameGen ($choice -eq 'F')
         } else {
             $settings = Read-SdsSettings
-            $key = if ($choice -eq 'R') { 'LegacyRoom' } else { $keys[([int]$choice) - 1] }
+            $key = if ($choice -eq 'R') { 'LegacyRoom' }
+                elseif ($sessionKeys.Contains($choice)) { $sessionKeys[$choice] }
+                else { $keys[([int]$choice) - 1] }
             if (!$dual -and $key -in $keys[5..9]) { throw 'Install the dual tuning build first.' }
             $settings[$key] = !$settings[$key]
             if ($settings[$key] -and $key -eq 'GentleEviction') { $settings.PressureEviction = $false }

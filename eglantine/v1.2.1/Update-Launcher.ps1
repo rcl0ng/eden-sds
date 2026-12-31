@@ -127,7 +127,7 @@ $readyPath = Join-Path $traceFolder 'p1.ready'
 
 function ConvertTo-MatchedSdsLauncher([string]$Source) {
     $base = ConvertTo-BaseSdsLauncher $Source
-    if ($base.Contains('# SDS dual tuning v2')) { return $base }
+    if ($base.Contains('# SDS dual tuning v2')) { return (Add-SdsSessionPerformance $base) }
     $newline = if ($base.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $base.Replace("`r`n", "`n")
     $defaults = @'
@@ -165,5 +165,95 @@ function ConvertTo-MatchedSdsLauncher([string]$Source) {
     }
     $text = $text.Replace($before, $before + "`n" + $defaults.Replace("`r`n","`n"))
     $text = $text.Replace($anchor, $envBlock.Replace("`r`n","`n") + "`n" + $anchor)
+    return (Add-SdsSessionPerformance ($text.Replace("`n", $newline)))
+}
+
+function Add-SdsSessionPerformance([string]$Source) {
+    if ($Source.Contains('# SDS session performance v3')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $roomLine = '    $room = [Diagnostics.Process]::Start($roomInfo)'
+    $flagsLine = '        # Set explicit 0/1 flags for each native process, including legacy switches.'
+    $tuningLine = '    LowHints = $false'
+    foreach ($line in $roomLine,$flagsLine,$tuningLine) {
+        $first = $text.IndexOf($line, [StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $text.LastIndexOf($line, [StringComparison]::Ordinal)) {
+            throw "Cannot safely add session performance settings. Check this line: $line"
+        }
+    }
+    $defaults = @'
+    # SDS session performance v3
+    RamSavers = $false
+    LowLatency = $false
+    WarmShaders = $false
+    RollingLogs = $false
+'@
+    $flags = @'
+        $info.EnvironmentVariables['SDS_RAM_SAVERS'] = [string][int]$sdsTuning.RamSavers
+        $info.EnvironmentVariables['SDS_LOW_LATENCY'] = [string][int]$sdsTuning.LowLatency
+        $info.EnvironmentVariables['SDS_WARM_MKW_SHADERS'] = [string][int]$sdsTuning.WarmShaders
+'@
+    $sampler = @'
+    if ($sdsTuning.RollingLogs) {
+        try {
+            $null = Start-Job -Name "SDS-Telemetry-$runId" -ArgumentList $traceFolder,$config,$room.Id,$room.StartTime.Ticks -ScriptBlock {
+                param($Folder,$ConfigDir,$RoomId,$RoomStart)
+                $samplePath = Join-Path $Folder 'resources.csv'
+                $previousPath = Join-Path $Folder 'resources.previous.csv'
+                $header = 'utc,available_mib,commit_mib,commit_limit_mib,page_reads_per_sec,p1_pid,p1_private_mib,p1_working_mib,p1_gpu_dedicated_mib,p1_gpu_shared_mib,p2_pid,p2_private_mib,p2_working_mib,p2_gpu_dedicated_mib,p2_gpu_shared_mib,room_trace_last_write_utc'
+                $count = 0
+                try {
+                    while ($true) {
+                        $roomProcess = Get-Process -Id $RoomId -ErrorAction SilentlyContinue
+                        if (!$roomProcess -or $roomProcess.StartTime.Ticks -ne $RoomStart) { break }
+                        $now = [DateTime]::UtcNow.ToString('o')
+                        $mem = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -OperationTimeoutSec 3 -ErrorAction SilentlyContinue
+                        $gpu = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -OperationTimeoutSec 3 -ErrorAction SilentlyContinue)
+                        $row = @($now,$null,$null,$null,$null)
+                        if ($mem) {
+                            $row[1] = $mem.AvailableMBytes
+                            $row[2] = [long]($mem.CommittedBytes / 1MB)
+                            $row[3] = [long]($mem.CommitLimit / 1MB)
+                            $row[4] = $mem.PageReadsPersec
+                        }
+                        foreach ($seat in 1,2) {
+                            $marker = Get-Content -LiteralPath (Join-Path $ConfigDir "p$seat.pid") -TotalCount 1 -ErrorAction SilentlyContinue
+                            $gameId = 0
+                            $process = if ([int]::TryParse([string]$marker, [ref]$gameId) -and $gameId -gt 0) {
+                                Get-Process -Id $gameId -ErrorAction SilentlyContinue
+                            }
+                            if ($process -and $process.ProcessName -eq 'eden-cli') {
+                                $rows = @($gpu | Where-Object { $_.Name -match "^pid_${gameId}_" })
+                                $row += @($gameId,[long]($process.PrivateMemorySize64 / 1MB),[long]($process.WorkingSet64 / 1MB))
+                                if ($rows.Count) {
+                                    $row += @([long](($rows | Measure-Object DedicatedUsage -Sum).Sum / 1MB),
+                                              [long](($rows | Measure-Object SharedUsage -Sum).Sum / 1MB))
+                                } else { $row += @($null,$null) }
+                            } else { $row += @($null,$null,$null,$null,$null) }
+                        }
+                        $roomLog = Get-Item -LiteralPath (Join-Path $Folder 'room.log') -ErrorAction SilentlyContinue
+                        $lastRoomWrite = if ($roomLog) { $roomLog.LastWriteTimeUtc.ToString('o') }
+                        $row += @($lastRoomWrite)
+                        if ($count -eq 60) {
+                            Move-Item -LiteralPath $samplePath -Destination $previousPath -Force -ErrorAction Stop
+                            $count = 0
+                        }
+                        if ($count -eq 0) { [IO.File]::WriteAllText($samplePath, $header + [Environment]::NewLine) }
+                        [IO.File]::AppendAllText($samplePath, ($row -join ',') + [Environment]::NewLine)
+                        $count++
+                        Start-Sleep -Seconds 2
+                    }
+                } catch {
+                    $_.Exception.Message | Set-Content -LiteralPath (Join-Path $Folder 'resources.error.txt') -Encoding UTF8
+                }
+            }
+        } catch {
+            Note "SDS resource sampler could not start: $($_.Exception.Message)"
+        }
+    }
+'@
+    $text = $text.Replace($tuningLine, $tuningLine + "`n" + $defaults.Replace("`r`n","`n"))
+    $text = $text.Replace($flagsLine, $flags.Replace("`r`n","`n") + "`n" + $flagsLine)
+    $text = $text.Replace($roomLine, $roomLine + "`n" + $sampler.Replace("`r`n","`n"))
     return $text.Replace("`n", $newline)
 }

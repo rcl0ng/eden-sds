@@ -96,6 +96,10 @@ try {
         foreach ($name in 'p1.log','p2.log','room.log') {
             Add-DiagnosticFile (Join-Path $session.FullName $name) "session/$name"
         }
+        foreach ($name in 'resources.previous.csv','resources.csv','resources.error.txt') {
+            $path = Join-Path $session.FullName $name
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Add-DiagnosticFile $path "session/$name" }
+        }
     } else {
         $summary.Add('No session trace folder found.')
     }
