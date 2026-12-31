@@ -1,0 +1,38 @@
+SDS Eglantine settings picker
+============================
+
+Extract the whole ZIP and run SDS-Settings.bat. It uses the installed
+matched-room SDS launcher in D:\RetroBatLink and preserves the current
+settings when opened. For another installation, run:
+  SDS-Settings.bat -Root "E:\RetroBatLink"
+
+Main menu
+  1-5  Readiness delay, pipeline-build cap, shared shader allowance,
+       pressure eviction, and shader cache seed.
+  R    Switch between Matched and Legacy room.
+  F/G  Turn frame gen on/off on both seats.
+  V    Open graphics presets and NVN cache budget.
+  S    Open the startup tester and worker-count presets.
+  M    Capture a memory snapshot, including GPU memory when available.
+  Q    Quit.
+
+Graphics menu
+  1-5  The existing presets for both NVN or one Emulated GPU seat.
+  6-7  Set or remove the NVN cache budget override for both seats.
+  8    Switch only P1 to Emulated GPU without changing its other values.
+  R    Restore the original graphics values saved by the graphics tester.
+  Q    Return to the main menu.
+
+Startup tester
+  1    Remove the startup-test override.
+  2-4  Shader translation worker limit, fixed P2 delay, or both.
+  5-6  Translation limit plus a pipeline-build or deferred pool limit.
+  Q    Return to the main menu.
+
+A fixed P2 delay can add to the main menu's P1-readiness delay. Use one
+delay at a time for an A/B test. The graphics presets explicitly set
+frame generation, so apply a preset before using F or G for a comparison.
+Snapshot files go beside the extracted picker. The graphics and startup
+tools retain their usual backups under D:\RetroBatLink\SDS-backups.
+They can be used with both game windows closed. Memory snapshots can be
+taken during gameplay.

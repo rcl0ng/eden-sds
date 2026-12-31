@@ -124,10 +124,26 @@ while ($true) {
     }
     Write-Host 'F  Turn frame gen ON on both seats'
     Write-Host 'G  Turn frame gen OFF on both seats'
+    Write-Host 'V  Graphics presets and NVN cache budget'
+    Write-Host 'S  Startup presets and worker counts'
+    Write-Host 'M  Capture a memory snapshot'
     Write-Host 'Q  Quit'
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($choice -eq 'Q') { break }
-    if ($choice -notmatch '^[1-5RFG]$') { continue }
+    $helper = switch ($choice) {
+        'V' { 'NX-Graphics-Tests.ps1' }
+        'S' { 'Multi-Instance-Tests.ps1' }
+        'M' { 'Check-NX-Memory.ps1' }
+    }
+    if ($helper) {
+        try { & (Join-Path $PSScriptRoot $helper) -Root $rootPath }
+        catch { Write-Warning $_.Exception.Message }
+        continue
+    }
+    if ($choice -notmatch '^[1-5RFG]$') {
+        Write-Host 'Choose 1-5, R, F, G, V, S, M, or Q.'
+        continue
+    }
     $lock = $null
     try {
         $lock = [IO.File]::Open((Join-Path $configDir 'game.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
