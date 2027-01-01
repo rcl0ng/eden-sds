@@ -372,7 +372,7 @@ function Add-SdsSharedWarmup([string]$Source) {
 }
 
 function Add-SdsPreparedCachePath([string]$Source) {
-    if ($Source.Contains('# SDS versioned driver cache pool')) { return $Source }
+    if ($Source.Contains('# SDS versioned driver cache pool')) { return (Add-SdsWindowHandoff $Source) }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $before = @'
@@ -402,5 +402,163 @@ function Add-SdsPreparedCachePath([string]$Source) {
             }
 '@
     $text = $text.Replace($before,$after.Replace("`r`n","`n"))
-    return $text.Replace("`n",$newline)
+    return (Add-SdsWindowHandoff ($text.Replace("`n",$newline)))
+}
+
+function Add-SdsWindowHandoff([string]$Source) {
+    if ($Source.Contains('# SDS Eglantine window handoff')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    function Replace-SdsHandoffAnchor([string]$Body, [string]$Before, [string]$After) {
+        $Before = $Before.Replace("`r`n", "`n")
+        $After = $After.Replace("`r`n", "`n")
+        $first = $Body.IndexOf($Before, [StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $Body.LastIndexOf($Before, [StringComparison]::Ordinal)) {
+            throw "Cannot safely update the window handoff. Missing or ambiguous launcher line: $Before"
+        }
+        return $Body.Replace($Before, $After)
+    }
+
+    $before = @'
+$code = 0
+'@
+    $after = @'
+$code = 0
+
+# SDS Eglantine window handoff
+$seatWindows = @{}
+$hiddenFrontends = [Collections.Generic.List[object]]::new()
+
+function Invoke-EglantineWindowHandoff {
+    if (!(('SdsEglantineWindows' -as [type]))) {
+        Add-Type -TypeDefinition $sdsEglantineWindowCode
+    }
+
+    $windows = @{}
+    foreach ($seat in 1,2) {
+        $expected = $seatWindows[$seat]
+        $process = Get-Process -Id $expected.Id -ErrorAction SilentlyContinue
+        if (!$process -or $process.Path -ine $expected.App) { return $false }
+        $handle = $process.MainWindowHandle
+        if (![SdsEglantineWindows]::OwnsWindow($handle, $process.Id)) { return $false }
+        $windows[$seat] = $handle
+    }
+
+    $front = [SdsEglantineWindows]::GetForegroundWindow()
+    $rootPrefix = "$root\"
+    $frontendWasActive = $false
+    foreach ($frontend in (Get-Process emulationstation -ErrorAction SilentlyContinue)) {
+        if (!$frontend.Path -or !$frontend.Path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $handle = $frontend.MainWindowHandle
+        if (![SdsEglantineWindows]::OwnsWindow($handle, $frontend.Id) -or
+            [SdsEglantineWindows]::IsIconic($handle)) { continue }
+
+        if ([SdsEglantineWindows]::ShowWindowAsync($handle, 6)) {
+            $hiddenFrontends.Add([pscustomobject]@{ Handle = $handle; Id = $frontend.Id })
+            if ($handle -eq $front) { $frontendWasActive = $true }
+        }
+    }
+
+    $p2Raised = [SdsEglantineWindows]::Raise($windows[2])
+    $p1Raised = [SdsEglantineWindows]::Raise($windows[1])
+    $p1Activated = $frontendWasActive -and [SdsEglantineWindows]::SetForegroundWindow($windows[1])
+    Note "Window handoff P1 raised=$p1Raised P2 raised=$p2Raised P1 foreground=$p1Activated RetroBat minimized=$($hiddenFrontends.Count)"
+    return $true
+}
+
+function Restore-EglantineFrontend {
+    foreach ($frontend in $hiddenFrontends) {
+        if ([SdsEglantineWindows]::OwnsWindow($frontend.Handle, $frontend.Id) -and
+            [SdsEglantineWindows]::IsIconic($frontend.Handle)) {
+            [void][SdsEglantineWindows]::ShowWindowAsync($frontend.Handle, 9)
+        }
+    }
+}
+
+$sdsEglantineWindowCode = @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class SdsEglantineWindows {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+        int x, int y, int width, int height, uint flags);
+
+    public static bool OwnsWindow(IntPtr window, int processId) {
+        uint owner;
+        return window != IntPtr.Zero && IsWindowVisible(window) &&
+            GetWindowThreadProcessId(window, out owner) != 0 && owner == (uint)processId;
+    }
+
+    public static bool Raise(IntPtr window) {
+        const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010;
+        const uint NoOwnerZOrder = 0x0200, Async = 0x4000;
+        return SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
+            NoSize | NoMove | NoActivate | NoOwnerZOrder | Async);
+    }
+}
+"@
+'@
+    $text = Replace-SdsHandoffAnchor $text $before $after
+
+    $before = @'
+        $markers[$marker] = [string]$pidValue
+'@
+    $after = @'
+        $markers[$marker] = [string]$pidValue
+        $seatWindows[$seat] = [pscustomobject]@{ Id = $pidValue; App = $plan.App }
+'@
+    $text = Replace-SdsHandoffAnchor $text $before $after
+
+    $before = @'
+    $held = [Diagnostics.Stopwatch]::new()
+'@
+    $after = @'
+    $handoffClock = [Diagnostics.Stopwatch]::StartNew()
+    $nextHandoffAttempt = 0
+    $handoffDone = $false
+    $held = [Diagnostics.Stopwatch]::new()
+'@
+    $text = Replace-SdsHandoffAnchor $text $before $after
+
+    $before = @'
+        $buttons = [SDSWindow]::Buttons(0)
+'@
+    $after = @'
+        if (!$handoffDone -and $handoffClock.ElapsedMilliseconds -ge $nextHandoffAttempt) {
+            try {
+                $handoffDone = Invoke-EglantineWindowHandoff
+                if (!$handoffDone -and $handoffClock.ElapsedMilliseconds -ge 20000) {
+                    Note 'Window handoff timed out waiting for both Eglantine windows'
+                    $handoffDone = $true
+                }
+            } catch {
+                Note "Window handoff failed: $($_.Exception.Message)"
+                $handoffDone = $true
+            }
+            $nextHandoffAttempt = $handoffClock.ElapsedMilliseconds + 250
+        }
+        $buttons = [SDSWindow]::Buttons(0)
+'@
+    $text = Replace-SdsHandoffAnchor $text $before $after
+
+    $before = @'
+    if ($lock) {$lock.Dispose()}
+'@
+    $after = @'
+    try { Restore-EglantineFrontend }
+    catch { Note "RetroBat window restore failed: $($_.Exception.Message)" }
+    if ($lock) {$lock.Dispose()}
+'@
+    $text = Replace-SdsHandoffAnchor $text $before $after
+
+    return $text.Replace("`n", $newline)
 }
