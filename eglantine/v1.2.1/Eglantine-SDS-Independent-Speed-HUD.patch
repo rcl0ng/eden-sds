@@ -1,0 +1,129 @@
+diff --git a/src/core/loader/nso.cpp b/src/core/loader/nso.cpp
+index f95f8d6..2b3e6cb 100644
+--- a/src/core/loader/nso.cpp
++++ b/src/core/loader/nso.cpp
+@@ -264,19 +264,21 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
+     }
+     bool sds_auto = false;
+ #if defined(ARCHITECTURE_x86_64)
+-    if (load_into_process && module_start == 0 && mkw_vulkan &&
+-        Common::Sds::Enabled("SDS_MKW_AUTO_FPS")) {
++    if (load_into_process && module_start == 0 && mkw_vulkan) {
+         const auto& text = nso_header.segments[0];
+         const u32 begin = text.location;
+         const u32 end = begin + text.size;
+         const u32 page_end = PageAlignSize(end);
+-        sds_auto = page_end > end && page_end <= nso_header.segments[1].location &&
+-                   Core::SdsMkw::Prepare(process, std::span{codeset.memory}, nso_header.build_id,
+-                                         load_base, begin, end, page_end);
+-        if (sds_auto) {
+-            LOG_INFO(Loader, "SDS MKW 1.8.0 Auto installed; waiting for linked race");
++        const bool installed = page_end > end && page_end <= nso_header.segments[1].location &&
++                               Core::SdsMkw::Prepare(process, std::span{codeset.memory},
++                                                     nso_header.build_id, load_base, begin, end,
++                                                     page_end);
++        sds_auto = installed && Common::Sds::Enabled("SDS_MKW_AUTO_FPS");
++        if (installed) {
++            LOG_INFO(Loader, "SDS MKW 1.8.0 race speed monitor installed (Auto FPS {})",
++                     sds_auto ? "on" : "off");
+         } else {
+-            LOG_WARNING(Loader, "SDS MKW Auto unavailable: build or callback slots differ");
++            LOG_WARNING(Loader, "SDS MKW race speed monitor unavailable: build or callback slots differ");
+         }
+     }
+ #endif
+diff --git a/src/core/sds_mkw/guest_pacing.cpp b/src/core/sds_mkw/guest_pacing.cpp
+index 89de1b1..c1679a3 100644
+--- a/src/core/sds_mkw/guest_pacing.cpp
++++ b/src/core/sds_mkw/guest_pacing.cpp
+@@ -9,6 +9,7 @@
+ #include <mutex>
+ 
+ #include "common/logging.h"
++#include "common/sds_dual.h"
+ #include "common/sds_race_metrics.h"
+ #include "core/memory.h"
+ #include "core/sds_mkw/version_180.h"
+@@ -144,22 +145,27 @@ void HandleScene(size_t index) {
+ }
+ 
+ void UpdateFrame(Memory::Memory& memory, u64 object, u64 frequency) {
++    static const bool auto_fps = Common::Sds::Enabled("SDS_MKW_AUTO_FPS");
+     constexpr u64 MeasuredOffset = 0x128;
+     constexpr u64 FixedOffset = 0x210;
+     constexpr u64 IntervalOffset = 0x214;
+-    if (!object || object > std::numeric_limits<u64>::max() - 0x218 ||
+-        !memory.IsValidVirtualAddressRange(object + FixedOffset, 8)) {
+-        return;
+-    }
++    if (auto_fps) {
++        if (!object || object > std::numeric_limits<u64>::max() - 0x218 ||
++            !memory.IsValidVirtualAddressRange(object + FixedOffset, 8)) {
++            return;
++        }
+ 
+-    // A previous frame temporarily forced the fields in this same object.
+-    // Restore the original mode before picking the next frame's interval.
+-    if (altered_object == object) {
+-        memory.Write32(object + FixedOffset, original_fixed);
++        // Restore the original mode before picking another interval.
++        if (altered_object == object) {
++            memory.Write32(object + FixedOffset, original_fixed);
++        }
++        altered_object = 0;
++        if (frequency == 0 || !memory.IsValidVirtualAddressRange(object + MeasuredOffset, 8)) {
++            ResetFrameHistory();
++            return;
++        }
+     }
+-    altered_object = 0;
+-    if (!pacing.racing || frequency == 0 ||
+-        !memory.IsValidVirtualAddressRange(object + MeasuredOffset, 8) ||
++    if (!pacing.racing ||
+         !memory.IsValidVirtualAddressRange(module_base + Version180::GameClock, 4)) {
+         ResetFrameHistory();
+         return;
+@@ -175,26 +181,30 @@ void UpdateFrame(Memory::Memory& memory, u64 object, u64 frequency) {
+ 
+     const double real = Milliseconds(now - last_frame).count();
+     const double game = u32(game_clock - last_game_clock) * (1000.0 / 60.0);
+-    const s64 measured_ticks = static_cast<s64>(memory.Read64(object + MeasuredOffset));
+-    const double measured = measured_ticks * (1000.0 / static_cast<double>(frequency));
+     last_frame = now;
+     last_game_clock = game_clock;
+     // A reset/rebase in the game clock must not be treated as spare capacity.
+     if (game > 1000 || real <= 0) {
+-        fps_auto_reset(&pacing.controller);
++        if (auto_fps) {
++            fps_auto_reset(&pacing.controller);
++        }
+         ResetFrameHistory();
+         return;
+     }
+-    const int interval = mkw_race_pacing_interval(&pacing, measured, real, game);
+-    if (interval != 0) {
+-        original_fixed = memory.Read32(object + FixedOffset);
+-        memory.Write32(object + FixedOffset, static_cast<u32>(interval));
+-        memory.Write32(object + IntervalOffset, static_cast<u32>(interval));
+-        altered_object = object;
+-        if (interval != last_interval) {
+-            LOG_INFO(Core_ARM, "SDS MKW Auto target {} FPS, real frame {:.1f} ms, guest step {:.1f} ms",
+-                     60 / interval, real, game);
+-            last_interval = interval;
++    if (auto_fps) {
++        const auto measured_ticks = static_cast<s64>(memory.Read64(object + MeasuredOffset));
++        const double measured = measured_ticks * (1000.0 / static_cast<double>(frequency));
++        const int interval = mkw_race_pacing_interval(&pacing, measured, real, game);
++        if (interval != 0) {
++            original_fixed = memory.Read32(object + FixedOffset);
++            memory.Write32(object + FixedOffset, static_cast<u32>(interval));
++            memory.Write32(object + IntervalOffset, static_cast<u32>(interval));
++            altered_object = object;
++            if (interval != last_interval) {
++                LOG_INFO(Core_ARM, "SDS MKW Auto target {} FPS, real frame {:.1f} ms, guest step {:.1f} ms",
++                         60 / interval, real, game);
++                last_interval = interval;
++            }
+         }
+     }
+     const double window_ms = Milliseconds(now - report_start).count();
