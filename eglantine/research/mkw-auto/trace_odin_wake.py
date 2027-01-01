@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 BEGIN = "        # BEGIN SDS Odin wake trace"
 END = "        # END SDS Odin wake trace"
@@ -17,6 +18,7 @@ DEBUG_SECTION = re.compile(r"(?im)^\[Debugging\][ \t]*\n(?P<body>.*?)(?=^\[|\Z)"
 DEBUG_KEYS = re.compile(r"(?im)^[ \t]*(?:use_gdbstub|gdbstub_port)(?:\\default)?[ \t]*=[^\n]*(?:\n|\Z)")
 PRESENT = re.compile(r"SDS Auto 10 trace: Present #(\d+) entered VI2, guest thread (\d+)")
 WAIT = re.compile(r"\[\s*([\d.]+)\][^\n]*SDS Auto 10 trace: guest thread (\d+) enters wait for address [^\n]*?args (0x[0-9a-f]+)")
+SIGNAL = re.compile(r"svc 0x35 in\s+t(\d+) \[0\]=(0x[0-9a-f]+)\b", re.I)
 MARKER = re.compile(r"(?m)^" + re.escape(BEGIN) + r"\n[\s\S]*?^" + re.escape(END) + r"\n")
 
 
@@ -172,11 +174,10 @@ class Debugger:
             return None
         return bytes.fromhex(data)
 
-    def snapshot(self, thread, address):
-        self.connection.sendall(b"\x03")
-        stopped = self.receive()
+    def thread_snapshot(self, thread):
         if self.query(f"Hg{thread:x}") != "OK":
             raise RuntimeError(f"Guest thread {thread} was not available")
+        args = [hex(self.register(i)) for i in range(4)]
         fp, lr, sp, pc = [self.register(i) for i in (29, 30, 31, 32)]
         chain = []
         for _ in range(16):
@@ -190,12 +191,34 @@ class Debugger:
             if next_fp <= fp:
                 break
             fp = next_fp
+        return {"thread": thread, "pc": hex(pc), "lr": hex(lr), "sp": hex(sp),
+                "x0_to_x3": args, "frame_chain_return_addresses": chain}
+
+    def snapshot(self, thread, address, signalers):
+        self.connection.sendall(b"\x03")
+        stopped = self.receive()
+        result = self.thread_snapshot(thread)
         value = self.memory(address, 4)
-        return {"stop_reply": stopped, "thread": thread, "pc": hex(pc), "lr": hex(lr),
-                "sp": hex(sp), "frame_chain_return_addresses": chain,
-                "wait_address": hex(address),
+        threads = self.transfer("threads")
+        producers = list(dict.fromkeys(signalers))
+        try:
+            thread_list = ET.fromstring(threads)
+        except ET.ParseError:
+            thread_list = ()
+        for item in thread_list:
+            if item.get("name") == "MainThread":
+                producers.append(int(item.attrib["id"], 16))
+        producers = [tid for tid in dict.fromkeys(producers) if tid != thread][:2]
+        other_threads = []
+        for tid in producers:
+            try:
+                other_threads.append(self.thread_snapshot(tid))
+            except RuntimeError as error:
+                other_threads.append({"thread": tid, "debugger_error": str(error)})
+        return {**result, "stop_reply": stopped, "wait_address": hex(address),
                 "wait_word": int.from_bytes(value, "little") if value is not None else None,
-                "threads": self.transfer("threads"), "modules": self.transfer("libraries")}
+                "threads": threads, "modules": self.transfer("libraries"),
+                "producer_threads": other_threads}
 
     def close(self):
         self.reader.close()
@@ -254,7 +277,9 @@ def capture(root, frame_range, port):
                               "wait_returned": returned, "svc_trace_window": frame_range}
                     if not returned:
                         try:
-                            report.update(debugger.snapshot(thread, address))
+                            signalers = [int(m[1]) for m in SIGNAL.finditer(result)
+                                         if int(m[2], 16) == address]
+                            report.update(debugger.snapshot(thread, address, signalers))
                         except (OSError, EOFError, RuntimeError) as error:
                             report["debugger_error"] = str(error)
                     report["relevant_odin_lines"] = [
