@@ -26,6 +26,7 @@ $options = [ordered]@{
     RamSavers = 'Reclaim idle Vulkan texture allocations when RAM is low'
     TextureCacheTest = 'Emulated GPU texture-cache targets (1536 MiB expected / 2304 MiB critical per seat)'
     LowLatency = 'Limit intermediate Vulkan presentation to two frames'
+    ThreePresentBuffers = 'Use three intermediate Vulkan presentation buffers'
     WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
     RollingLogs = 'Record rolling RAM, page reads and GPU memory'
     MkwAutoFps = 'Mario Kart World 1.8.0 linked race Auto 60/30/20/15'
@@ -35,7 +36,15 @@ $options = [ordered]@{
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
-$frameGen = [regex]'(?im)^[ \t]*frame_gen(?:\\default)?[ \t]*=[^\r\n]*(?:\r?\n|\z)'
+function Get-AsyncPresentationStatus {
+    foreach ($path in $profiles) {
+        $source = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        $section = $renderer.Match($source)
+        $saved = $section.Groups['body'].Value
+        [bool]($saved -match '(?im)^[ \t]*async_presentation[ \t]*=[ \t]*true[ \t]*\r?$' -and
+               $saved -match '(?im)^[ \t]*async_presentation\\default[ \t]*=[ \t]*false[ \t]*\r?$')
+    }
+}
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Read-SdsSettings {
@@ -51,11 +60,13 @@ function Read-SdsSettings {
     return $settings
 }
 
-function Set-FrameGen([bool]$Enabled) {
+function Set-RendererBoolean([ValidateSet('frame_gen','async_presentation')][string]$Name,
+                             [bool]$Enabled) {
     $changes = @()
     $applied = @()
     $tag = (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,6)
-    $backup = Join-Path $rootPath "SDS-backups\Eglantine-Matched-Room\$tag-FrameGen"
+    $backup = Join-Path $rootPath "SDS-backups\Eglantine-Matched-Room\$tag-$Name"
+    $keyPattern = [regex]('(?im)^[ \t]*' + $Name + '(?:\\default)?[ \t]*=[^\r\n]*(?:\r?\n|\z)')
     $value = $Enabled.ToString().ToLowerInvariant()
     try {
         foreach ($path in $profiles) {
@@ -67,9 +78,9 @@ function Set-FrameGen([bool]$Enabled) {
             if ($section.Count -ne 1) { throw "Expected exactly one Renderer section in $path" }
             $body = $section[0].Groups['body']
             $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
-            $updated = $frameGen.Replace($body.Value, '')
+            $updated = $keyPattern.Replace($body.Value, '')
             if ($updated -and !$updated.EndsWith("`n")) { $updated += $newline }
-            $updated += "frame_gen=$value${newline}frame_gen\default=false$newline"
+            $updated += "$Name=$value${newline}$Name\default=false$newline"
             $output = $source.Remove($body.Index, $body.Length).Insert($body.Index, $updated)
             if ($output -ceq $source) { continue }
             $seat = [Array]::IndexOf($profiles, $path) + 1
@@ -85,9 +96,9 @@ function Set-FrameGen([bool]$Enabled) {
                 [IO.File]::Replace($change.Stage, $change.Path, $change.Backup)
                 $applied += $change
             }
-            Write-Host "Frame gen set to $value for both seats. Backups: $backup"
+            Write-Host "$Name set to $value for both seats. Backups: $backup"
         } else {
-            Write-Host "Frame gen is already $value for both seats."
+            Write-Host "$Name is already $value for both seats."
         }
     } catch {
         foreach ($change in $applied) {
@@ -201,6 +212,16 @@ while ($true) {
     if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS cadence-aware frame gen' -Quiet) {
         $sessionKeys['H'] = 'CadenceFrameGen2x'
     }
+    $raceMetrics = Select-String -LiteralPath $launcher -SimpleMatch '# SDS race metrics and buffers' -Quiet
+    if ($raceMetrics) {
+        $sessionKeys['P'] = 'ThreePresentBuffers'
+        try {
+            $asyncStatus = @(Get-AsyncPresentationStatus | ForEach-Object { if ($_) { 'ON' } else { 'OFF' } })
+            Write-Host "E  Toggle async Vulkan presentation (P1 $($asyncStatus[0]), P2 $($asyncStatus[1]))"
+        } catch {
+            Write-Host 'E  Toggle async Vulkan presentation on both seats'
+        }
+    }
     if ($sessionBuild) {
         foreach ($entry in $sessionKeys.GetEnumerator()) {
             $status = if ($settings[$entry.Value]) { 'ON' } else { 'OFF' }
@@ -232,7 +253,8 @@ while ($true) {
         catch { Write-Warning $_.Exception.Message }
         continue
     }
-    if ($choice -notmatch '^(?:[1-9RFG]|10)$' -and !($sessionBuild -and $sessionKeys.Contains($choice))) {
+    if ($choice -notmatch '^(?:[1-9RFG]|10)$' -and !($raceMetrics -and $choice -eq 'E') -and
+        !($sessionBuild -and $sessionKeys.Contains($choice))) {
         Write-Host 'Choose a key shown in the menu.'
         continue
     }
@@ -243,7 +265,10 @@ while ($true) {
             throw 'Close both game windows before changing the next launch.'
         }
         if ($choice -in 'F','G') {
-            Set-FrameGen ($choice -eq 'F')
+            Set-RendererBoolean 'frame_gen' ($choice -eq 'F')
+        } elseif ($choice -eq 'E') {
+            $asyncStatus = @(Get-AsyncPresentationStatus)
+            Set-RendererBoolean 'async_presentation' ($asyncStatus -contains $false)
         } else {
             $settings = Read-SdsSettings
             $key = if ($choice -eq 'R') { 'LegacyRoom' }
@@ -251,6 +276,8 @@ while ($true) {
                 else { $keys[([int]$choice) - 1] }
             if (!$dual -and $key -in $keys[5..9]) { throw 'Install the dual tuning build first.' }
             $settings[$key] = !$settings[$key]
+            if ($settings[$key] -and $key -eq 'ThreePresentBuffers') { $settings.LowLatency = $false }
+            if ($settings[$key] -and $key -eq 'LowLatency') { $settings.ThreePresentBuffers = $false }
             if ($settings[$key] -and $key -eq 'GentleEviction') { $settings.PressureEviction = $false }
             if ($settings[$key] -and $key -eq 'PressureEviction') { $settings.GentleEviction = $false }
             if ($key -eq 'TextureCacheTest' -and $settings[$key]) {

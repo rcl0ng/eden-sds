@@ -289,7 +289,7 @@ function Add-SdsAutoGraphics([string]$Source) {
 }
 
 function Add-SdsCadenceFrameGen([string]$Source) {
-    if ($Source.Contains('# SDS cadence-aware frame gen')) { return $Source }
+    if ($Source.Contains('# SDS cadence-aware frame gen')) { return (Add-SdsRaceMetrics $Source) }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $setting = '    NvidiaReflex = $false'
@@ -305,5 +305,24 @@ function Add-SdsCadenceFrameGen([string]$Source) {
     $addedFlag = '        $info.EnvironmentVariables[''SDS_FRAME_GEN_CADENCE_2X''] = [string][int]$sdsTuning.CadenceFrameGen2x'
     $addedLog = '        Note "P$seat CadenceFrameGen2x=$($sdsTuning.CadenceFrameGen2x)"'
     $text = $text.Replace($flag, $flag + "`n" + $addedFlag + "`n" + $addedLog)
+    return (Add-SdsRaceMetrics ($text.Replace("`n",$newline)))
+}
+
+function Add-SdsRaceMetrics([string]$Source) {
+    if ($Source.Contains('# SDS race metrics and buffers')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $setting = '    CadenceFrameGen2x = $false'
+    $flag = '        $info.EnvironmentVariables[''SDS_FRAME_GEN_CADENCE_2X''] = [string][int]$sdsTuning.CadenceFrameGen2x'
+    foreach ($anchor in $setting,$flag) {
+        $first = $text.IndexOf($anchor,[StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $text.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+            throw "Cannot safely add the three-buffer option. Check this line: $anchor"
+        }
+    }
+    $text = $text.Replace($setting, $setting + "`n" + '    # SDS race metrics and buffers' +
+                         "`n" + '    ThreePresentBuffers = $false')
+    $addedFlag = '        $info.EnvironmentVariables[''SDS_THREE_PRESENT_BUFFERS''] = [string][int]$sdsTuning.ThreePresentBuffers'
+    $text = $text.Replace($flag, $flag + "`n" + $addedFlag)
     return $text.Replace("`n",$newline)
 }

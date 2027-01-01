@@ -1,0 +1,271 @@
+diff --git a/src/common/sds_race_metrics.h b/src/common/sds_race_metrics.h
+new file mode 100644
+index 0000000..c223430
+--- /dev/null
++++ b/src/common/sds_race_metrics.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <atomic>
++#include <string_view>
++
++namespace Common::Sds {
++
++enum class RacePhase { Inactive, WirelessPreRace, Race, PostRace };
++inline std::atomic<RacePhase> race_phase{RacePhase::Inactive};
++inline std::atomic_int race_speed_percent{-1};
++
++constexpr std::string_view RacePhaseName(RacePhase phase) {
++    switch (phase) {
++    case RacePhase::WirelessPreRace: return "wireless-prerace";
++    case RacePhase::Race: return "race";
++    case RacePhase::PostRace: return "postrace";
++    default: return "inactive";
++    }
++}
++
++} // namespace Common::Sds
+diff --git a/src/core/sds_mkw/guest_pacing.cpp b/src/core/sds_mkw/guest_pacing.cpp
+index 4d6e72a..2ecfbaa 100644
+--- a/src/core/sds_mkw/guest_pacing.cpp
++++ b/src/core/sds_mkw/guest_pacing.cpp
+@@ -9,6 +9,7 @@
+ #include <mutex>
+ 
+ #include "common/logging.h"
++#include "common/sds_race_metrics.h"
+ #include "core/memory.h"
+ #include "core/sds_mkw/version_180.h"
+ 
+@@ -106,6 +107,7 @@ void ResetFrameHistory() {
+     last_frame = {};
+     report_start = {};
+     last_interval = 0;
++    Common::Sds::race_speed_percent.store(-1, std::memory_order_relaxed);
+ }
+ 
+ void HandleScene(size_t index) {
+@@ -129,6 +131,9 @@ void HandleScene(size_t index) {
+     }
+     if (was_racing != pacing.racing) {
+         ResetFrameHistory();
++        const auto phase = pacing.racing ? Common::Sds::RacePhase::Race
++                                         : Common::Sds::RacePhase::PostRace;
++        Common::Sds::race_phase.store(phase, std::memory_order_relaxed);
+         LOG_INFO(Core_ARM, "SDS MKW race pacing {} (scene slot {})",
+                  pacing.racing ? "active" : "inactive", index);
+     }
+@@ -191,6 +196,8 @@ void UpdateFrame(Memory::Memory& memory, u64 object, u64 frequency) {
+     const double window_ms = Milliseconds(now - report_start).count();
+     if (window_ms >= 5000) {
+         const double speed = u32(game_clock - report_game_clock) * (1000.0 / 60.0) / window_ms;
++        Common::Sds::race_speed_percent.store(
++            static_cast<int>((std::min)(999.0, speed * 100.0 + 0.5)), std::memory_order_relaxed);
+         LOG_INFO(Core_ARM, "SDS MKW linked race game speed {:.3f}x over {:.1f} s", speed,
+                  window_ms / 1000.0);
+         report_start = now;
+@@ -237,6 +244,7 @@ bool Prepare(Kernel::KProcess& process, std::span<u8> image, std::span<const u8>
+     wireless_session_changed.store(false, std::memory_order_relaxed);
+     mkw_race_pacing_reset(&pacing);
+     ResetFrameHistory();
++    Common::Sds::race_phase.store(Common::Sds::RacePhase::Inactive, std::memory_order_relaxed);
+     installed_process.store(&process, std::memory_order_release);
+     return true;
+ }
+@@ -266,10 +274,14 @@ bool HandleSvc(Kernel::KProcess* process, Memory::Memory& memory, u32 svc,
+ 
+     if (wireless_session_changed.exchange(false, std::memory_order_acquire)) {
+         mkw_race_pacing_reset(&pacing);
+-        if (wireless.load(std::memory_order_relaxed)) {
++        const bool linked = wireless.load(std::memory_order_relaxed);
++        if (linked) {
+             mkw_race_pacing_event(&pacing, MKW_RACE_WIRELESS_MODE);
+         }
+         ResetFrameHistory();
++        const auto phase = linked ? Common::Sds::RacePhase::WirelessPreRace
++                                  : Common::Sds::RacePhase::Inactive;
++        Common::Sds::race_phase.store(phase, std::memory_order_relaxed);
+     }
+     if (index == 0) {
+         UpdateFrame(memory, argument, counter_frequency);
+diff --git a/src/video_core/renderer_vulkan/present/sds_test_hud.h b/src/video_core/renderer_vulkan/present/sds_test_hud.h
+index 1d0deb5..b81bbd2 100644
+--- a/src/video_core/renderer_vulkan/present/sds_test_hud.h
++++ b/src/video_core/renderer_vulkan/present/sds_test_hud.h
+@@ -5,14 +5,17 @@
+ #include <array>
+ #include <charconv>
+ #include <chrono>
++#include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
++#include "common/sds_race_metrics.h"
+ #include "common/sds_session.h"
+ #include <optional>
+ #include <string_view>
+ 
+ namespace Vulkan::Sds {
+ 
++inline constexpr std::size_t MaxHudChars = 24;
+ inline constexpr std::uint64_t MiB = 1024 * 1024;
+ 
+ // Explicit zero means automatic sizing without an SDS ceiling.
+@@ -54,8 +57,15 @@ public:
+         const auto rate = [seconds](std::uint64_t count) {
+             return static_cast<unsigned>((std::min)(999.0, count / seconds + 0.5));
+         };
+-        std::snprintf(label.data(), label.size(), "G %u P %u",
+-                      rate(guest - guest_start), rate(accepted - present_start));
++        const auto guest_fps = rate(guest - guest_start);
++        const auto present_fps = rate(accepted - present_start);
++        const int speed = Common::Sds::race_speed_percent.load(std::memory_order_relaxed);
++        if (speed >= 0) {
++            std::snprintf(label.data(), label.size(), "G %u P %u S %d%%", guest_fps, present_fps,
++                          speed);
++        } else {
++            std::snprintf(label.data(), label.size(), "G %u P %u S --", guest_fps, present_fps);
++        }
+         start = now;
+         guest_start = guest;
+         present_start = accepted;
+@@ -77,7 +87,7 @@ private:
+     std::uint64_t present_start{};
+     std::uint64_t accepted{};
+     bool started{};
+-    std::array<char, 14> label{'G', ' ', '-', '-', ' ', 'P', ' ', '-', '-'};
++    std::array<char, MaxHudChars + 1> label{'G', ' ', '-', '-', ' ', 'P', ' ', '-', '-', ' ', 'S', ' ', '-', '-'};
+ };
+ 
+ constexpr std::array<unsigned, 7> Glyph(char character) {
+@@ -94,6 +104,8 @@ constexpr std::array<unsigned, 7> Glyph(char character) {
+     case '9': return {14, 17, 17, 15, 1, 1, 14};
+     case 'G': return {14, 17, 16, 23, 17, 17, 15};
+     case 'P': return {30, 17, 17, 30, 16, 16, 16};
++    case 'S': return {15, 16, 16, 14, 1, 1, 30};
++    case '%': return {25, 25, 2, 4, 8, 19, 19};
+     case '-': return {0, 0, 0, 14, 0, 0, 0};
+     default: return {};
+     }
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index 9427cc2..e4fd35a 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -176,6 +176,8 @@ PresentManager::PresentManager(const vk::Instance& instance_,
+     if (Settings::values.async_presentation.GetValue()) {
+         EnablePresentThread();
+     }
++    LOG_INFO(Render_Vulkan, "SDS Vulkan presentation: async={}, buffers={}", use_present_thread,
++             frames.size());
+ }
+ 
+ PresentManager::~PresentManager() = default;
+@@ -450,6 +452,9 @@ void PresentManager::PresentThread(std::stop_token token) {
+     u32 cadence_real_count = 0;
+     u32 cadence_gen_count = 0;
+     u32 light_holds = 0;
++    u32 generated_dropped = 0;
++    Common::Sds::RacePhase race_phase = Common::Sds::RacePhase::Inactive;
++    auto window_guest_frames = Common::FrameStats::PresentCount();
+ 
+     while (!token.stop_requested()) {
+         std::unique_lock lock{queue_mutex};
+@@ -461,6 +466,20 @@ void PresentManager::PresentThread(std::stop_token token) {
+             frame_cv.notify_one();
+ 
+             const auto now = Clock::now();
++            const auto phase = Common::Sds::race_phase.load(std::memory_order_relaxed);
++            if (phase != race_phase) {
++                LOG_INFO(Render_Vulkan, "SDS presentation phase: {} -> {}",
++                         Common::Sds::RacePhaseName(race_phase), Common::Sds::RacePhaseName(phase));
++                race_phase = phase;
++                cadence_window_start = now;
++                present_intervals_ms.clear();
++                has_last_present_done = false;
++                cadence_real_count = 0;
++                cadence_gen_count = 0;
++                generated_dropped = 0;
++                light_holds = 0;
++                window_guest_frames = Common::FrameStats::PresentCount();
++            }
+             const bool optional = frame->is_generated && frame->cadence_half_period.count() > 0;
+             if (optional && (present_queue.size() > 1 || wake_present_hold ||
+                              now - frame->cadence_arrival >= frame->cadence_half_period)) {
+@@ -470,6 +489,7 @@ void PresentManager::PresentThread(std::stop_token token) {
+                 void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
+                 // This image has already been submitted. Consume its semaphore before recycling.
+                 DiscardFrame(frame);
++                ++generated_dropped;
+                 std::scoped_lock fl{free_mutex};
+                 free_queue.push_back(frame);
+                 free_cv.notify_one();
+@@ -585,10 +605,12 @@ void PresentManager::PresentThread(std::stop_token token) {
+                 pending_cadence_hold = frame->cadence_half_period;
+                 has_pending_generated = true;
+             }
+-            if (frame->is_generated) {
++            if (presented && frame->is_generated) {
+                 ++cadence_gen_count;
+-            } else {
++            } else if (presented) {
+                 ++cadence_real_count;
++            } else if (frame->is_generated) {
++                ++generated_dropped;
+             }
+             if (has_last_present_done) {
+                 const double dt_ms =
+@@ -615,6 +637,23 @@ void PresentManager::PresentThread(std::stop_token token) {
+                          cadence_real_count + cadence_gen_count, cadence_real_count,
+                          cadence_gen_count, p50, p10, p90, dt_max,
+                          smoothed_base_period_us / 1000.0, light_holds);
++                const auto guest_frames = Common::FrameStats::PresentCount();
++                if (race_phase != Common::Sds::RacePhase::Inactive) {
++                    const double seconds =
++                        std::chrono::duration<double>(done_now - cadence_window_start).count();
++                    const auto guest_delta =
++                        guest_frames >= window_guest_frames ? guest_frames - window_guest_frames : 0;
++                    const int speed =
++                        Common::Sds::race_speed_percent.load(std::memory_order_relaxed);
++                    LOG_INFO(Render_Vulkan,
++                             "SDS race sample phase={} game_fps={:.1f} presented_fps={:.1f} "
++                             "generated={} dropped={} speed_pct={} frame_p90_ms={:.2f}",
++                             Common::Sds::RacePhaseName(race_phase), guest_delta / seconds,
++                             (cadence_real_count + cadence_gen_count) / seconds, cadence_gen_count,
++                             generated_dropped, speed, p90);
++                }
++                window_guest_frames = guest_frames;
++                generated_dropped = 0;
+                 light_holds = 0;
+                 present_intervals_ms.clear();
+                 cadence_real_count = 0;
+@@ -651,6 +690,8 @@ void PresentManager::SetImageCount() {
+     static const bool low_latency = Common::Sds::Enabled("SDS_LOW_LATENCY");
+     if (low_latency) {
+         image_count = std::min<size_t>(image_count, 2);
++    } else if (Common::Sds::Enabled("SDS_THREE_PRESENT_BUFFERS")) {
++        image_count = 3;
+     }
+     swapchain_image_count = swapchain.GetImageCount();
+     swapchain_image_format = swapchain.GetImageFormat();
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index 39319ec..bbc45b7 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -438,7 +438,7 @@ void Swapchain::CreateSdsHud() {
+ }
+ 
+ bool Swapchain::DrawSdsHud(const vk::CommandBuffer& cmdbuf, std::string_view text) {
+-    if (!sds_hud_pass || image_index >= sds_hud_frames.size() || text.empty() || text.size() > 13) {
++    if (!sds_hud_pass || image_index >= sds_hud_frames.size() || text.empty() || text.size() > Sds::MaxHudChars) {
+         return false;
+     }
+     constexpr u32 inset = 10;
+@@ -465,7 +465,7 @@ bool Swapchain::DrawSdsHud(const vk::CommandBuffer& cmdbuf, std::string_view tex
+     cmdbuf.ClearAttachments(background, VkClearRect{area, 0, 1});
+ 
+     // Up to three lit runs per five-pixel row. Render all glyphs in one clear command.
+-    std::array<VkClearRect, 13 * 7 * 3> bars{};
++    std::array<VkClearRect, Sds::MaxHudChars * 7 * 3> bars{};
+     size_t count = 0;
+     for (u32 i = 0; i < text.size(); ++i) {
+         const auto glyph = Sds::Glyph(text[i]);
