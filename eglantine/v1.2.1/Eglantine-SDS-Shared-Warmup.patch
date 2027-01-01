@@ -1,0 +1,215 @@
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index 9a5da70..16a6af8 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -22,6 +22,7 @@
+ #include "common/logging.h"
+ #include <ranges>
+ #include "common/scope_exit.h"
++#include "common/host_memory.h"
+ #include "common/sds_dual.h"
+ #include "common/settings.h"
+ #include "core/core_timing.h"
+@@ -301,7 +302,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
+     if (cadence_2x) {
+         // Submit the real draw before any optional motion processing.
+         scheduler.Flush(*frame->render_ready);
+-        const bool admit = frame->storage_view && present_manager.CanQueueCadenceFrame();
++        static const bool shared_memory_budget = Common::Sds::Enabled("SDS_SHARED_MEMORY_BUDGET");
++        const bool memory_pressure = shared_memory_budget && Common::MemoryIsLow();
++        const bool admit =
++            !memory_pressure && frame->storage_view && present_manager.CanQueueCadenceFrame();
+         half_period = frame_gen.PlanCadence(arrival, admit);
+         process_frame = admit;
+     } else {
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 0899f48..7e6b484 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -940,6 +940,105 @@ bool IsOwnPipelineCache(const std::filesystem::path& path, u32 version) {
+            magic == Magic && file_version == version;
+ }
+ 
++constexpr std::uintmax_t MaxSdsSharedDriverBytes = 64 * 1024 * 1024;
++
++std::filesystem::path SdsDriverSnapshot(const Device& device, bool peer) {
++    const char* root = std::getenv("SDS_SHARED_SHADER_POOL");
++    const char* seat = std::getenv("SDS_NATIVE_SEAT");
++    if (!root || !*root || !seat || (std::string_view{seat} != "1" && std::string_view{seat} != "2")) {
++        return {};
++    }
++
++    const bool use_second_seat = (std::string_view{seat} == "2") != peer;
++    return std::filesystem::path{root} /
++           fmt::format("driver-{}-{}-{}", DRIVER_CACHE_VERSION, device.GetDeviceID(),
++                       device.GetDriverVersion()) /
++           (use_second_seat ? "p2.bin" : "p1.bin");
++}
++
++void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path& local) {
++    const auto snapshot = SdsDriverSnapshot(device, false);
++    if (snapshot.empty()) {
++        return;
++    }
++    std::error_code error;
++    const auto size = std::filesystem::file_size(local, error);
++    if (error || size <= VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32) ||
++        size > MaxSdsSharedDriverBytes) {
++        return;
++    }
++    std::filesystem::create_directories(snapshot.parent_path(), error);
++    if (error) {
++        return;
++    }
++    auto pending = snapshot;
++    pending += ".pending";
++    if (!std::filesystem::copy_file(local, pending, std::filesystem::copy_options::overwrite_existing,
++                                    error)) {
++        return;
++    }
++    // The peer sees only a complete previous or current snapshot.
++    std::filesystem::rename(pending, snapshot, error);
++    if (error) {
++        std::filesystem::remove(pending, error);
++        return;
++    }
++    LOG_INFO(Render_Vulkan, "SDS published shared shader driver cache ({} KiB)", size / 1024);
++}
++
++void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& destination) {
++    const auto snapshot = SdsDriverSnapshot(device, true);
++    if (!destination || snapshot.empty() || Common::MemoryIsLow()) {
++        return;
++    }
++    std::ifstream file{snapshot, std::ios::binary | std::ios::ate};
++    if (!file) {
++        return;
++    }
++    const auto size = file.tellg();
++    constexpr auto header_bytes = VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32);
++    if (size <= static_cast<std::streamoff>(header_bytes) ||
++        size > static_cast<std::streamoff>(MaxSdsSharedDriverBytes)) {
++        return;
++    }
++    file.seekg(0);
++    auto magic = VULKAN_CACHE_MAGIC_NUMBER;
++    u32 version{};
++    file.read(magic.data(), magic.size()).read(reinterpret_cast<char*>(&version), sizeof(version));
++    if (!file || magic != VULKAN_CACHE_MAGIC_NUMBER || version != DRIVER_CACHE_VERSION) {
++        return;
++    }
++    std::vector<char> data(static_cast<size_t>(size) - header_bytes);
++    if (!file.read(data.data(), static_cast<std::streamsize>(data.size()))) {
++        return;
++    }
++    VkPipelineCacheHeaderVersionOne header{};
++    if (data.size() < sizeof(header)) {
++        return;
++    }
++    std::memcpy(&header, data.data(), sizeof(header));
++    const auto properties = device.GetPhysical().GetProperties();
++    if (header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
++        header.headerSize != sizeof(header) || header.vendorID != properties.vendorID ||
++        header.deviceID != properties.deviceID ||
++        std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE) != 0) {
++        return;
++    }
++    try {
++        const auto donor = device.GetLogical().CreatePipelineCache(VkPipelineCacheCreateInfo{
++            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
++            .initialDataSize = data.size(),
++            .pInitialData = data.data(),
++        });
++        if (destination.Merge(*donor) == VK_SUCCESS) {
++            LOG_INFO(Render_Vulkan, "SDS merged peer shader driver cache ({} KiB)",
++                     data.size() / 1024);
++        }
++    } catch (const vk::Exception& error) {
++        LOG_WARNING(Render_Vulkan, "SDS ignored peer shader driver cache: {}", error.what());
++    }
++}
++
+ void SyncSdsCacheSeed(const Device& device, const std::filesystem::path& cache, bool publish) {
+     const auto* seed_root = std::getenv("SDS_PIPELINE_CACHE_SEED");
+     if (!seed_root || !*seed_root || cache.empty()) {
+@@ -1029,6 +1128,7 @@ PipelineCache::~PipelineCache() {
+     if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
+         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
+                                      DRIVER_CACHE_VERSION);
++        PublishSdsDriverSnapshot(device, vulkan_pipeline_cache_filename);
+     }
+ }
+ 
+@@ -1461,10 +1561,17 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         vulkan_pipeline_cache_filename.clear();
+         return;
+     }
++    const auto* seat = std::getenv("SDS_NATIVE_SEAT");
++    const bool shared_warmup = !SdsDriverSnapshot(device, false).empty();
++    const bool first_seat = seat && std::string_view{seat} == "1";
++    const size_t extra_warmup_limit = shared_warmup
++        ? (first_seat ? 1024 : 0)
++        : (Common::Sds::Enabled("SDS_WARM_MKW_SHADERS") ? 512 : 0);
+     const bool warm_mkw = title_id == Common::GameIds::MarioKartWorldProgramId &&
+-                          Common::Sds::Enabled("SDS_WARM_MKW_SHADERS");
++                          extra_warmup_limit != 0;
+     if (warm_mkw) {
+-        LOG_INFO(Render_Vulkan, "SDS Mario Kart World cache warmup enabled");
++        LOG_INFO(Render_Vulkan, "SDS Mario Kart World cache warmup limit: {} graphics records",
++                 extra_warmup_limit);
+     }
+     const auto cache_path = [&](std::string_view stem) {
+         return base_dir / fmt::format("{}.mythos.bin", stem);
+@@ -1501,6 +1608,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         vulkan_pipeline_cache =
+             LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, DRIVER_CACHE_VERSION);
+         vulkan_pipeline_cache_found = existed && Common::FS::Exists(vulkan_pipeline_cache_filename);
++        MergeSdsDriverSnapshot(device, vulkan_pipeline_cache);
+     }
+ 
+     struct {
+@@ -1646,7 +1754,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         }
+         // Keep the existing used-pipeline policy under pressure. Allow extra replay
+         // only during a deliberate warmup, with a bounded startup build queue.
+-        const bool warm_extra = warm_mkw && queued_graphics < 512 && !Common::MemoryIsLow();
++        const bool warm_extra = warm_mkw && queued_graphics < extra_warmup_limit &&
++                                !Common::MemoryIsLow();
+         if (!PreloadAllPipelines() && !warm_extra &&
+             (used_pipelines.empty() ? queued_graphics >= MaxPipelinesWithoutUsedList
+                                     : !used_pipelines.contains(hash))) {
+diff --git a/src/video_core/vulkan_common/vulkan_wrapper.cpp b/src/video_core/vulkan_common/vulkan_wrapper.cpp
+index 6ab80e1..6c59c98 100644
+--- a/src/video_core/vulkan_common/vulkan_wrapper.cpp
++++ b/src/video_core/vulkan_common/vulkan_wrapper.cpp
+@@ -172,6 +172,7 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
+     X(vkGetImageMemoryRequirements);
+     X(vkGetImageSparseMemoryRequirements);
+     X(vkGetPipelineCacheData);
++    X(vkMergePipelineCaches);
+     X(vkGetMemoryFdKHR);
+ #ifdef _WIN32
+     X(vkGetMemoryWin32HandleKHR);
+diff --git a/src/video_core/vulkan_common/vulkan_wrapper.h b/src/video_core/vulkan_common/vulkan_wrapper.h
+index 8d7464d..1aa15eb 100644
+--- a/src/video_core/vulkan_common/vulkan_wrapper.h
++++ b/src/video_core/vulkan_common/vulkan_wrapper.h
+@@ -325,6 +325,7 @@ struct DeviceDispatch : InstanceDispatch {
+     PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements{};
+     PFN_vkGetImageSparseMemoryRequirements vkGetImageSparseMemoryRequirements{};
+     PFN_vkGetPipelineCacheData vkGetPipelineCacheData{};
++    PFN_vkMergePipelineCaches vkMergePipelineCaches{};
+     PFN_vkGetMemoryFdKHR vkGetMemoryFdKHR{};
+ #ifdef _WIN32
+     PFN_vkGetMemoryWin32HandleKHR vkGetMemoryWin32HandleKHR{};
+@@ -927,6 +928,10 @@ public:
+     VkResult Read(size_t* size, void* data) const noexcept {
+         return dld->vkGetPipelineCacheData(owner, handle, size, data);
+     }
++
++    VkResult Merge(VkPipelineCache source) const noexcept {
++        return dld->vkMergePipelineCaches(owner, handle, 1, &source);
++    }
+ };
+ 
+ class Semaphore : public Handle<VkSemaphore, VkDevice, DeviceDispatch> {

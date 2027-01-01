@@ -309,7 +309,7 @@ function Add-SdsCadenceFrameGen([string]$Source) {
 }
 
 function Add-SdsRaceMetrics([string]$Source) {
-    if ($Source.Contains('# SDS race metrics and buffers')) { return $Source }
+    if ($Source.Contains('# SDS race metrics and buffers')) { return (Add-SdsSharedWarmup $Source) }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $setting = '    CadenceFrameGen2x = $false'
@@ -324,5 +324,43 @@ function Add-SdsRaceMetrics([string]$Source) {
                          "`n" + '    ThreePresentBuffers = $false')
     $addedFlag = '        $info.EnvironmentVariables[''SDS_THREE_PRESENT_BUFFERS''] = [string][int]$sdsTuning.ThreePresentBuffers'
     $text = $text.Replace($flag, $flag + "`n" + $addedFlag)
+    return (Add-SdsSharedWarmup ($text.Replace("`n",$newline)))
+}
+
+function Add-SdsSharedWarmup([string]$Source) {
+    if ($Source.Contains('# SDS shared shader warmup and RAM budget')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $setting = '    ThreePresentBuffers = $false'
+    $seedCondition = '        if ($sdsTuning.ReadOnlySeed) {'
+    $seedPath = '            $info.EnvironmentVariables[''SDS_PIPELINE_CACHE_SEED''] = Join-Path $config "eglantine-cache-seeds\$seedKey"'
+    $ramFlag = '        $info.EnvironmentVariables[''SDS_RAM_SAVERS''] = [string][int]$sdsTuning.RamSavers'
+    foreach ($anchor in $setting,$seedCondition,$seedPath,$ramFlag) {
+        $first = $text.IndexOf($anchor,[StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $text.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+            throw "Cannot safely add shared shader warmup. Check this line: $anchor"
+        }
+    }
+    $defaults = @'
+    # SDS shared shader warmup and RAM budget
+    SharedShaderWarmup = $false
+    SharedMemoryBudget = $false
+'@
+    $seedFlags = @'
+            if ($sdsTuning.SharedShaderWarmup) {
+                $info.EnvironmentVariables['SDS_SHARED_SHADER_POOL'] = $info.EnvironmentVariables['SDS_PIPELINE_CACHE_SEED']
+            }
+'@
+    $memoryFlags = @'
+        $info.EnvironmentVariables['SDS_SHARED_MEMORY_BUDGET'] = [string][int]$sdsTuning.SharedMemoryBudget
+        if ($sdsTuning.SharedMemoryBudget) {
+            $info.EnvironmentVariables['SDS_RAM_SAVERS'] = '1'
+        }
+        Note "P$seat SharedShaderWarmup=$($sdsTuning.SharedShaderWarmup) SharedMemoryBudget=$($sdsTuning.SharedMemoryBudget)"
+'@
+    $text = $text.Replace($setting, $setting + "`n" + $defaults.Replace("`r`n","`n"))
+    $text = $text.Replace($seedCondition, '        if ($sdsTuning.ReadOnlySeed -or $sdsTuning.SharedShaderWarmup) {')
+    $text = $text.Replace($seedPath, $seedPath + "`n" + $seedFlags.Replace("`r`n","`n"))
+    $text = $text.Replace($ramFlag, $ramFlag + "`n" + $memoryFlags.Replace("`r`n","`n"))
     return $text.Replace("`n",$newline)
 }

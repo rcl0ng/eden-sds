@@ -16,6 +16,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Warmup-Compile-Fix.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Cadence-2x.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Race-Metrics.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Shared-Warmup.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
@@ -349,5 +350,6 @@ Set-Content -LiteralPath (Join-Path $payload 'upstream-commit.txt') -Value $comm
 Set-Content -LiteralPath (Join-Path $payload 'sds-auto-graphics-v4.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'sds-cadence-2x.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'sds-race-metrics.sha256') -Value $hash -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $payload 'sds-shared-warmup.sha256') -Value $hash -Encoding ASCII
 Write-Host "Built $exePath"
 Write-Host "SHA-256 $hash"

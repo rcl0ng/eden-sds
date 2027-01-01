@@ -28,6 +28,8 @@ $options = [ordered]@{
     LowLatency = 'Limit intermediate Vulkan presentation to two frames'
     ThreePresentBuffers = 'Use three intermediate Vulkan presentation buffers'
     WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
+    SharedShaderWarmup = 'Prepare shared MKW shaders and reuse the peer driver cache'
+    SharedMemoryBudget = 'Give both seats a common system RAM floor for optional work'
     RollingLogs = 'Record rolling RAM, page reads and GPU memory'
     MkwAutoFps = 'Mario Kart World 1.8.0 linked race Auto 60/30/20/15'
     NvidiaDlss = 'Request NVIDIA DLSS where temporal inputs are available'
@@ -183,6 +185,11 @@ while ($true) {
     $settings = Read-SdsSettings
     Write-Host ''
     Write-Host 'SDS Eglantine settings for the next launch'
+    try {
+        & (Join-Path $PSScriptRoot 'NX-Graphics-Tests.ps1') -Root $rootPath -Action Show
+        & (Join-Path $PSScriptRoot 'Multi-Instance-Tests.ps1') -Root $rootPath -Action Show
+    } catch { Write-Warning $_.Exception.Message }
+    Write-Host ''
     $dual = Select-String -LiteralPath $launcher -SimpleMatch '# SDS dual tuning v2' -Quiet
     if (!$dual) { Write-Warning 'Run the new Build.bat and Install.bat before enabling 6-10.' }
     for ($i = 0; $i -lt 10; $i++) {
@@ -192,10 +199,6 @@ while ($true) {
     }
     $mode = if ($settings.LegacyRoom) { 'Legacy' } else { 'Matched' }
     Write-Host "R  Switch room [$mode]"
-    try {
-        & (Join-Path $PSScriptRoot 'NX-Graphics-Tests.ps1') -Root $rootPath -Action Show
-        & (Join-Path $PSScriptRoot 'Multi-Instance-Tests.ps1') -Root $rootPath -Action Show
-    } catch { Write-Warning $_.Exception.Message }
     Write-Host 'A  Odin   (P1) renderer, resolution or frame gen'
     Write-Host 'B  Magmi  (P2) renderer, resolution or frame gen'
     Write-Host 'F  Turn frame gen ON on both seats'
@@ -221,6 +224,10 @@ while ($true) {
         } catch {
             Write-Host 'E  Toggle async Vulkan presentation on both seats'
         }
+    }
+    if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS shared shader warmup and RAM budget' -Quiet) {
+        $sessionKeys['Z'] = 'SharedShaderWarmup'
+        $sessionKeys['I'] = 'SharedMemoryBudget'
     }
     if ($sessionBuild) {
         foreach ($entry in $sessionKeys.GetEnumerator()) {
