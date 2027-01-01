@@ -180,6 +180,81 @@ function Add-TextureCacheTestToLauncher {
     }
 }
 
+
+function Build-SharedMkwShaderCache {
+    $romPath = (Read-Host 'Enter the Mario Kart World file path used by SDS, or press Enter to cancel').Trim().Trim('"')
+    if (!$romPath) { return }
+    $game = Get-Item -LiteralPath $romPath -ErrorAction Stop
+    if ($game.PSIsContainer -or $game -isnot [IO.FileInfo]) { throw 'Choose the game file used to launch MKW in SDS.' }
+
+    $seatApps = @(foreach ($seat in 1,2) {
+        Join-Path $rootPath "emulators\SDS-NX2-P$seat\eden-cli.exe"
+    })
+    $appStamp = (Get-FileHash -LiteralPath $seatApps[0] -Algorithm SHA256).Hash
+    if ((Get-FileHash -LiteralPath $seatApps[1] -Algorithm SHA256).Hash -ne $appStamp) {
+        throw 'Both seats must have the same Eglantine build before preparing their shared cache.'
+    }
+    $romStamp = '{0}|{1}|{2}' -f $game.FullName, $game.Length, $game.LastWriteTimeUtc.Ticks
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $seedKey = [BitConverter]::ToString($hash.ComputeHash(
+            [Text.Encoding]::UTF8.GetBytes("$appStamp|$romStamp"))).Replace('-', '')
+    } finally { $hash.Dispose() }
+
+    $pool = Join-Path $configDir "eglantine-cache-seeds\$seedKey"
+    $staging = Join-Path $pool ('builder-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $staging -Force
+    try {
+        for ($i = 0; $i -lt $seatApps.Count; $i++) {
+            $seat = $i + 1
+            Write-Host "Preparing recorded MKW shaders from P$seat's Emulated GPU cache..."
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = $seatApps[$i]
+            $info.WorkingDirectory = Split-Path -Parent $seatApps[$i]
+            $info.Arguments = '"' + $game.FullName + '"'
+            $info.UseShellExecute = $false
+            $info.EnvironmentVariables['SDS_BUILD_SHARED_SHADER_CACHE'] = '1'
+            $info.EnvironmentVariables['SDS_SHARED_SHADER_POOL'] = $staging
+            $info.EnvironmentVariables['SDS_NATIVE_SEAT'] = [string]$seat
+            $info.EnvironmentVariables['SDS_MKW_AUTO_FPS'] = '0'
+            $info.EnvironmentVariables.Remove('EDEN_NX2_SAVESTATE_LOAD')
+            $info.EnvironmentVariables.Remove('EDEN_CLI_RESTART_HANDOFF')
+            $info.EnvironmentVariables.Remove('SDS_PIPELINE_CACHE_SEED')
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+                $process.WaitForExit()
+                if ($process.ExitCode -ne 0) {
+                    throw "P$seat shader preparation exited with code $($process.ExitCode). Check its Eglantine log."
+                }
+            } finally { $process.Dispose() }
+        }
+
+        $drivers = @(Get-ChildItem -LiteralPath $staging -Directory -Filter 'driver-*')
+        if ($drivers.Count -ne 1 -or
+            !(Test-Path -LiteralPath (Join-Path $drivers[0].FullName 'p1-ready') -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $drivers[0].FullName 'p2-ready') -PathType Leaf)) {
+            throw 'The builder did not produce a verified shared cache for both seats. Check both logs and confirm both seats use the same Vulkan adapter and have recorded shaders.'
+        }
+        $driver = $drivers[0]
+        $source = Join-Path $driver.FullName 'builder.bin'
+        $destinationDir = Join-Path $pool $driver.Name
+        $null = New-Item -ItemType Directory -Path $destinationDir -Force
+        $destination = Join-Path $destinationDir 'builder.bin'
+        if (Test-Path -LiteralPath $destination -PathType Leaf) {
+            [IO.File]::Replace($source, $destination, (Join-Path $staging 'previous-builder.bin'))
+        } else {
+            [IO.File]::Move($source, $destination)
+        }
+
+        $settings = Read-SdsSettings
+        $settings.SharedShaderWarmup = $true
+        Save-SdsSettings $settings
+        Write-Host 'Shared shader cache prepared. Z is on for the next launch.'
+    } finally {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $keys = @($options.Keys)
 while ($true) {
     $settings = Read-SdsSettings
@@ -235,6 +310,8 @@ while ($true) {
             Write-Host "$($entry.Key)  $($options[$entry.Value]) [$status]"
         }
     }
+    $standaloneBuilder = Select-String -LiteralPath $launcher -SimpleMatch '# SDS standalone MKW shader builder' -Quiet
+    if ($standaloneBuilder) { Write-Host 'BUILD  Prepare the MKW shader cache for both seats before launch' }
     Write-Host 'M  Capture a memory snapshot'
     Write-Host 'L  Collect latest logs and memory into one ZIP'
     Write-Host 'X  Force-quit SDS and its Eglantine processes'
@@ -261,6 +338,7 @@ while ($true) {
         continue
     }
     if ($choice -notmatch '^(?:[1-9RFG]|10)$' -and !($raceMetrics -and $choice -eq 'E') -and
+        !($standaloneBuilder -and $choice -eq 'BUILD') -and
         !($sessionBuild -and $sessionKeys.Contains($choice))) {
         Write-Host 'Choose a key shown in the menu.'
         continue
@@ -271,7 +349,9 @@ while ($true) {
         if (Get-Process -Name 'eden-cli','eglantine*','SDS-NX2-Room' -ErrorAction SilentlyContinue) {
             throw 'Close both game windows before changing the next launch.'
         }
-        if ($choice -in 'F','G') {
+        if ($choice -eq 'BUILD') {
+            Build-SharedMkwShaderCache
+        } elseif ($choice -in 'F','G') {
             Set-RendererBoolean 'frame_gen' ($choice -eq 'F')
         } elseif ($choice -eq 'E') {
             $asyncStatus = @(Get-AsyncPresentationStatus)

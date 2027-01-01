@@ -1,0 +1,187 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 7e6b484..4fad873 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -942,18 +942,21 @@ bool IsOwnPipelineCache(const std::filesystem::path& path, u32 version) {
+ 
+ constexpr std::uintmax_t MaxSdsSharedDriverBytes = 64 * 1024 * 1024;
+ 
+-std::filesystem::path SdsDriverSnapshot(const Device& device, bool peer) {
++std::filesystem::path SdsDriverSnapshot(const Device& device, bool peer, bool prepared = false) {
+     const char* root = std::getenv("SDS_SHARED_SHADER_POOL");
+     const char* seat = std::getenv("SDS_NATIVE_SEAT");
+     if (!root || !*root || !seat || (std::string_view{seat} != "1" && std::string_view{seat} != "2")) {
+         return {};
+     }
+ 
++    const auto directory = std::filesystem::path{root} /
++        fmt::format("driver-{}-{}-{}", DRIVER_CACHE_VERSION, device.GetDeviceID(),
++                    device.GetDriverVersion());
++    if (prepared || (!peer && Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE"))) {
++        return directory / "builder.bin";
++    }
+     const bool use_second_seat = (std::string_view{seat} == "2") != peer;
+-    return std::filesystem::path{root} /
+-           fmt::format("driver-{}-{}-{}", DRIVER_CACHE_VERSION, device.GetDeviceID(),
+-                       device.GetDriverVersion()) /
+-           (use_second_seat ? "p2.bin" : "p1.bin");
++    return directory / (use_second_seat ? "p2.bin" : "p1.bin");
+ }
+ 
+ void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path& local) {
+@@ -983,17 +986,27 @@ void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path&
+         std::filesystem::remove(pending, error);
+         return;
+     }
++    if (Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE")) {
++        const auto* seat = std::getenv("SDS_NATIVE_SEAT");
++        std::ofstream ready{snapshot.parent_path() / fmt::format("p{}-ready", seat)};
++        ready << size;
++    }
+     LOG_INFO(Render_Vulkan, "SDS published shared shader driver cache ({} KiB)", size / 1024);
+ }
+ 
+ void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& destination) {
+-    const auto snapshot = SdsDriverSnapshot(device, true);
+-    if (!destination || snapshot.empty() || Common::MemoryIsLow()) {
++    const auto prepared = SdsDriverSnapshot(device, true, true);
++    if (!destination || prepared.empty() || Common::MemoryIsLow()) {
+         return;
+     }
+-    std::ifstream file{snapshot, std::ios::binary | std::ios::ate};
+-    if (!file) {
+-        return;
++    std::ifstream file{prepared, std::ios::binary | std::ios::ate};
++    const bool loaded_prepared = file.is_open();
++    if (!loaded_prepared) {
++        file.clear();
++        file.open(SdsDriverSnapshot(device, true), std::ios::binary | std::ios::ate);
++        if (!file) {
++            return;
++        }
+     }
+     const auto size = file.tellg();
+     constexpr auto header_bytes = VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32);
+@@ -1031,8 +1044,8 @@ void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& desti
+             .pInitialData = data.data(),
+         });
+         if (destination.Merge(*donor) == VK_SUCCESS) {
+-            LOG_INFO(Render_Vulkan, "SDS merged peer shader driver cache ({} KiB)",
+-                     data.size() / 1024);
++            LOG_INFO(Render_Vulkan, "SDS merged {} shader driver cache ({} KiB)",
++                     loaded_prepared ? "prepared" : "peer", data.size() / 1024);
+         }
+     } catch (const vk::Exception& error) {
+         LOG_WARNING(Render_Vulkan, "SDS ignored peer shader driver cache: {}", error.what());
+@@ -1563,6 +1576,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+     }
+     const auto* seat = std::getenv("SDS_NATIVE_SEAT");
+     const bool shared_warmup = !SdsDriverSnapshot(device, false).empty();
++    const bool standalone_warmup = Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE");
+     const bool first_seat = seat && std::string_view{seat} == "1";
+     const size_t extra_warmup_limit = shared_warmup
+         ? (first_seat ? 1024 : 0)
+@@ -1756,7 +1770,17 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         // only during a deliberate warmup, with a bounded startup build queue.
+         const bool warm_extra = warm_mkw && queued_graphics < extra_warmup_limit &&
+                                 !Common::MemoryIsLow();
+-        if (!PreloadAllPipelines() && !warm_extra &&
++        if (standalone_warmup) {
++            // Bound the queued replay work and stop adding work if the host runs short of RAM.
++            if (queued_graphics % 64 == 0) {
++                workers.WaitForRequests(stop_loading);
++            }
++            if (stop_loading.stop_requested() || Common::MemoryIsLow()) {
++                ++skipped_pipelines;
++                return;
++            }
++        }
++        if (!standalone_warmup && !PreloadAllPipelines() && !warm_extra &&
+             (used_pipelines.empty() ? queued_graphics >= MaxPipelinesWithoutUsedList
+                                     : !used_pipelines.contains(hash))) {
+             ++skipped_pipelines;
+@@ -1837,6 +1861,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+ 
+     workers.WaitForRequests(stop_loading);
+     DriverBuildReport::LogSummary("at boot");
++    if (standalone_warmup) {
++        LOG_INFO(Render_Vulkan, "SDS shader builder: {} graphics records queued, {} skipped, {} built",
++                 queued_graphics, skipped_pipelines, graphics_cache.size());
++    }
+ 
+     const auto finish_upgrade = [&](VideoCommon::CacheUpgrade& upgrade,
+                                     const std::filesystem::path& filename) {
+@@ -1924,8 +1952,11 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+     if (state.statistics) {
+         state.statistics->Report();
+     }
+-    if (!stop_loading.stop_requested()) {
++    if (!stop_loading.stop_requested() && (!standalone_warmup || !Common::MemoryIsLow())) {
+         StartShaderPrecache(title_id);
++        if (standalone_warmup && precache_workers) {
++            precache_workers->WaitForRequests(stop_loading);
++        }
+     }
+ }
+ 
+diff --git a/src/yuzu_cmd/yuzu.cpp b/src/yuzu_cmd/yuzu.cpp
+index 5671590..e8c7aa8 100644
+--- a/src/yuzu_cmd/yuzu.cpp
++++ b/src/yuzu_cmd/yuzu.cpp
+@@ -65,6 +65,8 @@
+ #include "core/loader/loader.h"
+ #include "core/savestate/kernel_state.h"
+ #include "core/savestate/savestate.h"
++#include "common/game_ids.h"
++#include "common/sds_dual.h"
+ #include "frontend_common/config.h"
+ #include "hid_core/frontend/emulated_controller.h"
+ #include "hid_core/hid_core.h"
+@@ -675,6 +677,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+ #ifdef _WIN32
+     LocalFree(argv_w);
+ #endif
++    const bool build_sds_cache = Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE");
+     SdlConfig config{lp.config_path};
+     FollowMovedLegacyPaths(config);
+     Common::ConfigureDriverShaderCache(Settings::values.private_driver_shader_cache.GetValue(),
+@@ -704,6 +707,13 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+         return SDL_APP_FAILURE;
+     }
+ 
++    if (build_sds_cache && (Settings::values.renderer_backend.GetValue() != Settings::RendererBackend::Vulkan ||
++                            !Settings::values.use_disk_shader_cache.GetValue() ||
++                            !Settings::values.use_vulkan_driver_pipeline_cache.GetValue())) {
++        LOG_ERROR(Frontend, "SDS cache builder requires Vulkan, disk shaders and the driver pipeline cache");
++        return SDL_APP_FAILURE;
++    }
++
+     state->network_initialized = Network::Init();
+     if (!state->network_initialized) {
+         LOG_CRITICAL(Network, "Failed to initialize room networking");
+@@ -816,6 +826,25 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+         return SDL_APP_FAILURE;
+     }
+ 
++    if (build_sds_cache) {
++        const auto title_id = state->system.GetApplicationProcessProgramID();
++        if (title_id != Common::GameIds::MarioKartWorldProgramId || Settings::ResolveNvnHle().hle) {
++            LOG_ERROR(Frontend, "SDS cache builder requires Mario Kart World in Emulated GPU mode");
++            return SDL_APP_FAILURE;
++        }
++
++        state->system.GPU().Start();
++        state->system.GetCpuManager().OnGpuReady();
++        VideoCommon::ShaderWarm::RefreshWarmFiles(state->system, title_id, {});
++        state->system.Renderer().ReadRasterizer()->LoadDiskResources(
++            title_id, std::stop_token{}, [](VideoCore::LoadCallbackStage, size_t value, size_t total) {
++                if (total != 0 && (value == total || value % 128 == 0)) {
++                    LOG_INFO(Frontend, "SDS shader builder replay progress: {} / {}", value, total);
++                }
++            });
++        return SDL_APP_SUCCESS;
++    }
++
+     if (lp.use_multiplayer) {
+         if (auto member = Network::GetRoomMember().lock()) {
+             member->BindOnChatMessageReceived(OnMessageReceived);

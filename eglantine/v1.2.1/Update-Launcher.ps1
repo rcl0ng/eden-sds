@@ -328,7 +328,12 @@ function Add-SdsRaceMetrics([string]$Source) {
 }
 
 function Add-SdsSharedWarmup([string]$Source) {
-    if ($Source.Contains('# SDS shared shader warmup and RAM budget')) { return $Source }
+    if ($Source.Contains('# SDS standalone MKW shader builder')) { return $Source }
+    if ($Source.Contains('# SDS shared shader warmup and RAM budget')) {
+        return $Source.Replace('# SDS shared shader warmup and RAM budget',
+                               '# SDS shared shader warmup and RAM budget' + [Environment]::NewLine +
+                               '    # SDS standalone MKW shader builder')
+    }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $setting = '    ThreePresentBuffers = $false'
@@ -343,6 +348,7 @@ function Add-SdsSharedWarmup([string]$Source) {
     }
     $defaults = @'
     # SDS shared shader warmup and RAM budget
+    # SDS standalone MKW shader builder
     SharedShaderWarmup = $false
     SharedMemoryBudget = $false
 '@

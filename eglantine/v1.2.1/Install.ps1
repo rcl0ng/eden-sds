@@ -51,7 +51,7 @@ function Assert-WindowsX64([string]$Path) {
 
 $exe = Join-Path $PSScriptRoot 'Payload\eden-cli.exe'
 $hashPath = Join-Path $PSScriptRoot 'Payload\eden-cli.sha256'
-$cadenceStamp = Join-Path $PSScriptRoot 'Payload\sds-shared-warmup.sha256'
+$cadenceStamp = Join-Path $PSScriptRoot 'Payload\sds-standalone-warmup.sha256'
 if (!$Rollback -and $BuildIfMissing -and
     (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
      !(Test-Path -LiteralPath $hashPath -PathType Leaf) -or
@@ -103,7 +103,7 @@ try {
         }
         if (!(Test-Path -LiteralPath $cadenceStamp -PathType Leaf) -or
             (Get-Content -LiteralPath $cadenceStamp -Raw).Trim() -ine $payloadDigest) {
-            throw 'This payload predates the shared shader warmup and RAM budget. Run Build.bat successfully before installing.'
+            throw 'This payload predates the standalone MKW shader builder. Run Build.bat successfully before installing.'
         }
         Assert-WindowsX64 $exe
     }
