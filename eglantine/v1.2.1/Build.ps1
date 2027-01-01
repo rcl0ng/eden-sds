@@ -108,7 +108,11 @@ try {
         $prefix = Join-Path $buildRoot ('sds-prefix-{0}.lf.patch' -f ($prefixes.Count + 1))
         Invoke-BuildTool $git ($gitAtSource + @('diff','--cached','--no-ext-diff','--binary',"--output=$prefix",'HEAD'))
         $prefixes += $prefix
+        if ([IO.Path]::GetFileName($path) -eq 'Eglantine-SDS-Warmup-Compile-Fix.lf.patch') {
+            $preExperimentTree = Invoke-BuildTool $git ($gitAtSource + @('write-tree'))
+        }
     }
+    $targetTree = Invoke-BuildTool $git ($gitAtSource + @('write-tree'))
 } finally {
     if ($null -eq $oldIndex) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
     else { $env:GIT_INDEX_FILE = $oldIndex }
@@ -120,6 +124,64 @@ function Test-Applied([string]$Path) {
     & $git @gitAtSource apply --reverse --check --quiet $Path
     return ($LASTEXITCODE -eq 0)
 }
+
+function Update-RetiredSdsCheckout {
+    # The installer rolls back the running build. Ninja's source cache may still have
+    # the previous experimental patches. Normalized copies are already in _build.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $archivedStacks = @(
+        @{ Files = @(
+            'Eglantine-SDS-Auto-10-FPS.lf.patch'
+            'Eglantine-SDS-Auto-10-VI2.lf.patch'
+            'Eglantine-SDS-Auto-10-Cadence.lf.patch'
+            'Eglantine-SDS-FrameGen-110ms.lf.patch'
+        ) }
+        @{ Files = @('Eglantine-SDS-FrameGen-110ms.lf.patch') }
+    )
+    $savedIndex = $env:GIT_INDEX_FILE
+    $index = Join-Path $buildRoot ('migration-index-' + [Guid]::NewGuid().ToString('N'))
+    $delta = "$index.patch"
+    try {
+        $env:GIT_INDEX_FILE = $index
+        foreach ($stack in $archivedStacks) {
+            Invoke-BuildTool $git ($gitAtSource + @('read-tree',$preExperimentTree))
+            foreach ($name in $stack.Files) {
+                $path = Join-Path $buildRoot $name
+                if (!(Test-Path -LiteralPath $path -PathType Leaf)) { break }
+                & $git @gitAtSource apply --cached --quiet $path
+                if ($LASTEXITCODE -ne 0) { break }
+
+                $previousTree = Invoke-BuildTool $git ($gitAtSource + @('write-tree'))
+                & $git @gitAtSource diff --no-ext-diff --quiet $previousTree --
+                if ($LASTEXITCODE -ne 0) { continue }
+                $untrackedSource = Invoke-BuildTool $git ($gitAtSource +
+                    @('ls-files','--others','--exclude-standard','--','src'))
+                if ($untrackedSource) { continue }
+
+                Invoke-BuildTool $git ($gitAtSource + @('diff','--no-ext-diff','--binary',
+                    "--output=$delta",$previousTree,$targetTree,'--'))
+                Invoke-BuildTool $git ($gitAtSource + @('apply','--check',$delta))
+                Invoke-BuildTool $git ($gitAtSource + @('apply',$delta))
+                Invoke-BuildTool $git ($gitAtSource + @('read-tree',$targetTree))
+                Invoke-BuildTool $git ($gitAtSource + @('diff','--no-ext-diff','--quiet',$targetTree,'--'))
+                Write-Host 'Updated the verified retired SDS source stack. Unchanged files and Ninja objects were preserved.'
+                return $true
+            }
+        }
+        return $false
+    } finally {
+        if ($null -eq $savedIndex) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
+        else { $env:GIT_INDEX_FILE = $savedIndex }
+        Remove-Item -LiteralPath $index,$delta -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-CanApply([string]$Path) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $git @gitAtSource apply --check --quiet $Path
+    return ($LASTEXITCODE -eq 0)
+}
+
 # A later patch can modify the context an earlier patch added. Find the
 # longest verified prefix before trying to apply anything to the checkout.
 $appliedCount = $normalized.Count
@@ -128,6 +190,11 @@ while ($appliedCount -gt 0 -and !(Test-Applied $prefixes[$appliedCount - 1])) {
 }
 if ($appliedCount -eq $normalized.Count) {
     Write-Host 'All SDS patches already applied. Source timestamps preserved.'
+} elseif (!(Test-CanApply $normalized[$appliedCount])) {
+    if (!(Update-RetiredSdsCheckout)) {
+        throw "SDS could not identify the existing source patch stack in $source. The source and Ninja objects were left intact."
+    }
+    if (!(Test-Applied $prefixes[-1])) { throw 'Migrated SDS patch stack did not verify. Build stopped.' }
 } else {
     for ($i = $appliedCount; $i -lt $normalized.Count; $i++) {
         $path = $normalized[$i]
