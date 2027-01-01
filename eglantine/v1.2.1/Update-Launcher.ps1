@@ -260,7 +260,7 @@ function Add-SdsSessionPerformance([string]$Source) {
 
 
 function Add-SdsAutoGraphics([string]$Source) {
-    if ($Source.Contains('# SDS Auto graphics v4')) { return (Add-SdsAuto10Fps $Source) }
+    if ($Source.Contains('# SDS Auto graphics v4')) { return $Source }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $settings = '    RollingLogs = $false'
@@ -285,31 +285,5 @@ function Add-SdsAutoGraphics([string]$Source) {
 '@
     $text = $text.Replace($settings,$settings + "`n" + $addedSettings.Replace("`r`n","`n"))
     $text = $text.Replace($flags,$addedFlags.Replace("`r`n","`n") + "`n" + $flags)
-    return (Add-SdsAuto10Fps ($text.Replace("`n",$newline)))
-}
-
-function Add-SdsAuto10Fps([string]$Source) {
-    if ($Source.Contains('# SDS Auto 10 FPS fallback')) { return $Source }
-    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $text = $Source.Replace("`r`n", "`n")
-    $settings = '    MkwAutoFps = $false'
-    $flags = '        $info.EnvironmentVariables[''SDS_MKW_AUTO_FPS''] = [string][int]$sdsTuning.MkwAutoFps'
-    foreach ($anchor in $settings,$flags) {
-        $first = $text.IndexOf($anchor,[StringComparison]::Ordinal)
-        if ($first -lt 0 -or $first -ne $text.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
-            throw "Cannot safely add the SDS 10 FPS fallback. Check this line: $anchor"
-        }
-    }
-    $addedSettings = @'
-    # SDS Auto 10 FPS fallback
-    MkwAuto10Fps = $false
-'@
-    $addedFlags = @'
-        $auto10Fps = $sdsTuning.MkwAutoFps -and $sdsTuning.MkwAuto10Fps
-        $info.EnvironmentVariables['SDS_MKW_AUTO_10_FPS'] = [string][int]$auto10Fps
-        Note "P$seat Auto10Fps=$auto10Fps"
-'@
-    $text = $text.Replace($settings, $settings + "`n" + $addedSettings.Replace("`r`n", "`n"))
-    $text = $text.Replace($flags, $flags + "`n" + $addedFlags.Replace("`r`n", "`n"))
-    return $text.Replace("`n", $newline)
+    return $text.Replace("`n",$newline)
 }

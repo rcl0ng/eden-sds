@@ -29,7 +29,6 @@ $options = [ordered]@{
     WarmShaders = 'Warm Mario Kart World Emulated GPU shader records at launch'
     RollingLogs = 'Record rolling RAM, page reads and GPU memory'
     MkwAutoFps = 'Mario Kart World 1.8.0 linked race Auto 60/30/20/15'
-    MkwAuto10Fps = 'Experimental six-tick game timing (requires K)'
     NvidiaDlss = 'Request NVIDIA DLSS where temporal inputs are available'
     NvidiaReflex = 'Request NVIDIA Reflex render pacing'
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
@@ -195,9 +194,6 @@ while ($true) {
     $sessionKeys = [ordered]@{C='RamSavers'; U='TextureCacheTest'; D='LowLatency'; W='WarmShaders'; T='RollingLogs'}
     if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS Auto graphics v4' -Quiet) {
         $sessionKeys['K'] = 'MkwAutoFps'
-        if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS Auto 10 FPS fallback' -Quiet) {
-            $sessionKeys['Y'] = 'MkwAuto10Fps'
-        }
         $sessionKeys['J'] = 'NvidiaDlss'
         $sessionKeys['N'] = 'NvidiaReflex'
     }
