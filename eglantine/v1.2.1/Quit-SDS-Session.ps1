@@ -16,7 +16,7 @@ function Write-SdsQuitLog([string]$Message) {
     Add-Content -LiteralPath $logPath -Value "$(Get-Date -Format o) QuitSession $Message" -Encoding UTF8
 }
 
-function Get-SdsSessionProcesses {
+function Get-SdsSessionProcesses([switch]$KeepHost) {
     $snapshot = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,ExecutablePath,CommandLine)
     $byId = @{}
     $children = @{}
@@ -38,18 +38,22 @@ function Get-SdsSessionProcesses {
         Join-Path $rootPath "emulators\SDS-NX2-P$seat\eden-cli.exe"
     })
     $roomExe = Join-Path $rootPath 'emulators\SDS-NX2-Room\SDS-NX2-Room.exe'
+    $supervisorPattern = '^(?:Start|Watch)(?:-[^"\r\n]+)?$'
     $workerPattern = '(?i)(?:^|\s)-(?:file|f)\s+"?' + [regex]::Escape($hostPrefix) +
-        '(?:LinkSession|Start(?:-[^"\r\n]+)?|Watch(?:-[^"\r\n]+)?|Launch-[^"\r\n]+)\.ps1(?:"|\s|$)'
+        '(?<script>LinkSession|Start(?:-[^"\r\n]+)?|Watch(?:-[^"\r\n]+)?|Launch-[^"\r\n]+)\.ps1(?:"|\s|$)'
     $roots = [Collections.Generic.Queue[object]]::new()
 
     foreach ($entry in $snapshot) {
         $path = [string]$entry.ExecutablePath
         $underRoot = $path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+        $sdsWorker = $entry.Name -in 'powershell.exe','pwsh.exe' -and $entry.CommandLine -match $workerPattern
+        if ($KeepHost -and ($path -eq $hostExe -or
+            ($sdsWorker -and $Matches.script -match $supervisorPattern))) { continue }
         if ($path -in $seatExes -or $path -eq $roomExe -or $path -eq $retroBatExe -or
             $path -eq $hostExe -or ($underRoot -and $entry.Name -eq 'emulationstation.exe') -or
             ($path.StartsWith($hostPrefix, [StringComparison]::OrdinalIgnoreCase) -and
              $entry.Name -eq 'SDS-NativeRunner.exe') -or
-            ($entry.Name -in 'powershell.exe','pwsh.exe' -and $entry.CommandLine -match $workerPattern)) {
+            $sdsWorker) {
             $roots.Enqueue($entry)
         }
     }
@@ -76,6 +80,9 @@ function Get-SdsSessionProcesses {
         $entry = $roots.Dequeue()
         $processId = [int]$entry.ProcessId
         if ($owned.ContainsKey($processId) -or !$entry.CreationDate -or $processId -eq $PID) { continue }
+        if ($KeepHost -and ($entry.ExecutablePath -eq $hostExe -or
+            ($entry.Name -in 'powershell.exe','pwsh.exe' -and $entry.CommandLine -match $workerPattern -and
+             $Matches.script -match $supervisorPattern))) { continue }
         $owned[$processId] = $entry
         if (!$children.ContainsKey($processId)) { continue }
         foreach ($child in $children[$processId]) {
@@ -90,8 +97,8 @@ function Get-SdsSessionProcesses {
 }
 
 
-function Stop-SdsSessionProcesses {
-    foreach ($entry in (Get-SdsSessionProcesses)) {
+function Stop-SdsSessionProcesses([switch]$KeepHost) {
+    foreach ($entry in (Get-SdsSessionProcesses -KeepHost:$KeepHost)) {
         $processId = [int]$entry.ProcessId
         $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
         if (!$process) { continue }
@@ -183,7 +190,7 @@ try {
             $info.CreateNoWindow = $true
             $deferred = [Diagnostics.Process]::Start($info)
             $deferred.Dispose()
-            Write-SdsQuitLog "RetroBat Link ended, queued full-session shutdown for token $($state.Token)"
+            Write-SdsQuitLog "RetroBat Link ended, queued app cleanup for token $($state.Token)"
         }
         'Drain' {
             if (!(Test-Path -LiteralPath $ticketPath -PathType Leaf)) { return }
@@ -204,8 +211,8 @@ try {
                 } finally { $hostProcess.Dispose() }
             }
             Remove-Item -LiteralPath $ticketPath -Force
-            Write-SdsQuitLog "Full-session shutdown for token $Token"
-            Stop-SdsSessionProcesses
+            Write-SdsQuitLog "App cleanup for token $Token (Sunshine host stays running)"
+            Stop-SdsSessionProcesses -KeepHost
         }
     }
 } catch {
