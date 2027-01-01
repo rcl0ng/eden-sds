@@ -1,0 +1,55 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 4fad873..dd49c96 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -561,6 +561,11 @@ bool RadvSkipsDiskCache() {
+     return false;
+ }
+ 
++bool SdsShaderPoolRequested() {
++    const char* pool = std::getenv("SDS_SHARED_SHADER_POOL");
++    return pool && *pool;
++}
++
+ bool DriverCachesPipelines(const Device& device) {
+     switch (device.GetDriverID()) {
+     case VK_DRIVER_ID_NVIDIA_PROPRIETARY:
+@@ -589,7 +594,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+       buffer_cache{buffer_cache_}, texture_cache{texture_cache_}, shader_notify{shader_notify_},
+       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
+       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+-                                !DriverCachesPipelines(device_)},
++                                (SdsShaderPoolRequested() || !DriverCachesPipelines(device_))},
+       workers(device.HasBrokenParallelShaderCompiling()
+                   ? 1ULL
+                   : (Common::Sds::Enabled("SDS_CAP_PIPELINE_BUILDERS")
+@@ -966,8 +971,12 @@ void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path&
+     }
+     std::error_code error;
+     const auto size = std::filesystem::file_size(local, error);
+-    if (error || size <= VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32) ||
+-        size > MaxSdsSharedDriverBytes) {
++    constexpr size_t header_bytes =
++        VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32) + sizeof(VkPipelineCacheHeaderVersionOne);
++    if (error || size <= header_bytes || size > MaxSdsSharedDriverBytes) {
++        if (Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE")) {
++            LOG_WARNING(Render_Vulkan, "SDS shader builder: driver cache has no usable payload");
++        }
+         return;
+     }
+     std::filesystem::create_directories(snapshot.parent_path(), error);
+diff --git a/src/yuzu_cmd/yuzu.cpp b/src/yuzu_cmd/yuzu.cpp
+index e8c7aa8..3fcf978 100644
+--- a/src/yuzu_cmd/yuzu.cpp
++++ b/src/yuzu_cmd/yuzu.cpp
+@@ -795,6 +795,10 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+                 return HookResult::Applied;
+             });
+     }
++    if (build_sds_cache) {
++        // The builder owns shutdown and exits before the normal guest event loop.
++        state->system.RegisterExitCallback([] {});
++    }
+     const Core::SystemResultStatus load_result = state->system.Load(*state->emu_window, lp.filepath, load_parameters);
+     switch (load_result) {
+     case Core::SystemResultStatus::Success:
