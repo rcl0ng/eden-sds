@@ -1,0 +1,199 @@
+diff --git a/src/core/sds_mkw/guest_pacing.cpp b/src/core/sds_mkw/guest_pacing.cpp
+index 2ecfbaa..89de1b1 100644
+--- a/src/core/sds_mkw/guest_pacing.cpp
++++ b/src/core/sds_mkw/guest_pacing.cpp
+@@ -136,6 +136,10 @@ void HandleScene(size_t index) {
+         Common::Sds::race_phase.store(phase, std::memory_order_relaxed);
+         LOG_INFO(Core_ARM, "SDS MKW race pacing {} (scene slot {})",
+                  pacing.racing ? "active" : "inactive", index);
++    } else if (!pacing.racing && pacing.wireless &&
++               (index == 1 || index == 2 || index == 3 || index == 8 || index == 11)) {
++        Common::Sds::race_phase.store(Common::Sds::RacePhase::WirelessPreRace,
++                                      std::memory_order_relaxed);
+     }
+ }
+ 
+diff --git a/src/core/sds_mkw/race_pacing.c b/src/core/sds_mkw/race_pacing.c
+index 11ffdc4..93c1c0d 100644
+--- a/src/core/sds_mkw/race_pacing.c
++++ b/src/core/sds_mkw/race_pacing.c
+@@ -18,24 +18,20 @@ void mkw_race_pacing_event(MkwRacePacing *state, MkwRaceEvent event) {
+         state->wireless = true;
+         break;
+     case MKW_RACE_PREPARE:
+-        state->race_pending = state->wireless;
+         state->racing = false;
+         break;
+     case MKW_RACE_INTRO:
+-        state->race_pending = state->wireless;
+         state->racing = false;
+         break;
+     case MKW_RACE_COUNTDOWN:
+-        if (state->race_pending) {
+-            state->race_pending = false;
+-            state->racing = true;
+-        }
++        // A linked room can reuse its countdown without replaying the intro hooks.
++        state->racing = state->wireless;
+         break;
+     case MKW_RACE_FINISH:
+-        state->race_pending = false;
++    case MKW_RACE_MENU:
++        // Menu transitions between races do not tear down the wireless room.
+         state->racing = false;
+         break;
+-    case MKW_RACE_MENU:
+     case MKW_RACE_TIME_TRIAL:
+         mkw_race_pacing_reset(state);
+         break;
+diff --git a/src/core/sds_mkw/race_pacing.h b/src/core/sds_mkw/race_pacing.h
+index badd4fb..7cd924d 100644
+--- a/src/core/sds_mkw/race_pacing.h
++++ b/src/core/sds_mkw/race_pacing.h
+@@ -17,7 +17,6 @@ typedef enum {
+ typedef struct {
+     FpsAuto controller;
+     bool wireless;
+-    bool race_pending;
+     bool racing;
+ } MkwRacePacing;
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 5c87e4a..361fd36 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -1012,40 +1012,37 @@ void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path&
+     LOG_INFO(Render_Vulkan, "SDS published shared shader driver cache ({} KiB)", size / 1024);
+ }
+ 
+-void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& destination) {
+-    const auto prepared = SdsDriverSnapshot(device, true, true);
+-    if (!destination || prepared.empty() || Common::MemoryIsLow()) {
+-        return;
+-    }
+-    std::ifstream file{prepared, std::ios::binary | std::ios::ate};
+-    const bool loaded_prepared = file.is_open();
+-    if (!loaded_prepared) {
+-        file.clear();
+-        file.open(SdsDriverSnapshot(device, true), std::ios::binary | std::ios::ate);
+-        if (!file) {
+-            return;
+-        }
++vk::PipelineCache LoadSdsDriverSnapshot(const Device& device,
++                                        const std::filesystem::path& snapshot) {
++    std::ifstream file{snapshot, std::ios::binary | std::ios::ate};
++    if (!file) {
++        return {};
+     }
++    const auto reject = [&](std::string_view reason) {
++        LOG_WARNING(Render_Vulkan, "SDS ignored shader driver cache {}: {}",
++                    Common::FS::PathToUTF8String(snapshot), reason);
++        return vk::PipelineCache{};
++    };
+     const auto size = file.tellg();
+     constexpr auto header_bytes = VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32);
+     if (size <= static_cast<std::streamoff>(header_bytes) ||
+         size > static_cast<std::streamoff>(MaxSdsSharedDriverBytes)) {
+-        return;
++        return reject("invalid size");
+     }
+     file.seekg(0);
+     auto magic = VULKAN_CACHE_MAGIC_NUMBER;
+     u32 version{};
+     file.read(magic.data(), magic.size()).read(reinterpret_cast<char*>(&version), sizeof(version));
+     if (!file || magic != VULKAN_CACHE_MAGIC_NUMBER || version != DRIVER_CACHE_VERSION) {
+-        return;
++        return reject("invalid cache version or signature");
+     }
+     std::vector<char> data(static_cast<size_t>(size) - header_bytes);
+     if (!file.read(data.data(), static_cast<std::streamsize>(data.size()))) {
+-        return;
++        return reject("could not read the cache payload");
+     }
+     VkPipelineCacheHeaderVersionOne header{};
+-    if (data.size() < sizeof(header)) {
+-        return;
++    if (data.size() <= sizeof(header)) {
++        return reject("missing Vulkan cache payload");
+     }
+     std::memcpy(&header, data.data(), sizeof(header));
+     const auto properties = device.GetPhysical().GetProperties();
+@@ -1053,20 +1050,37 @@ void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& desti
+         header.headerSize != sizeof(header) || header.vendorID != properties.vendorID ||
+         header.deviceID != properties.deviceID ||
+         std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE) != 0) {
+-        return;
++        return reject("Vulkan cache header does not match this device");
+     }
++
+     try {
+-        const auto donor = device.GetLogical().CreatePipelineCache(VkPipelineCacheCreateInfo{
++        return device.GetLogical().CreatePipelineCache(VkPipelineCacheCreateInfo{
+             .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+             .initialDataSize = data.size(),
+             .pInitialData = data.data(),
+         });
+-        if (destination.Merge(*donor) == VK_SUCCESS) {
+-            LOG_INFO(Render_Vulkan, "SDS merged {} shader driver cache ({} KiB)",
+-                     loaded_prepared ? "prepared" : "peer", data.size() / 1024);
+-        }
+     } catch (const vk::Exception& error) {
+-        LOG_WARNING(Render_Vulkan, "SDS ignored peer shader driver cache: {}", error.what());
++        return reject(error.what());
++    }
++}
++
++void MergeSdsDriverSnapshot(const Device& device, const vk::PipelineCache& destination,
++                            bool standalone_warmup) {
++    if (!destination || Common::MemoryIsLow()) {
++        return;
++    }
++    const auto donor = SdsDriverSnapshot(device, true, standalone_warmup);
++    if (donor.empty()) {
++        return;
++    }
++    if (const auto cache = LoadSdsDriverSnapshot(device, donor)) {
++        if (destination.Merge(*cache) == VK_SUCCESS) {
++            LOG_INFO(Render_Vulkan, "SDS merged {} shader driver cache",
++                     standalone_warmup ? "prepared" : "peer");
++        } else {
++            LOG_WARNING(Render_Vulkan, "SDS could not merge shader driver cache {}",
++                        Common::FS::PathToUTF8String(donor));
++        }
+     }
+ }
+ 
+@@ -1636,11 +1650,28 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+ 
+     if (use_vulkan_pipeline_cache) {
+         vulkan_pipeline_cache_filename = cache_path("vulkan_pipelines");
+-        const bool existed = Common::FS::Exists(vulkan_pipeline_cache_filename);
+-        vulkan_pipeline_cache =
+-            LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, DRIVER_CACHE_VERSION);
+-        vulkan_pipeline_cache_found = existed && Common::FS::Exists(vulkan_pipeline_cache_filename);
+-        MergeSdsDriverSnapshot(device, vulkan_pipeline_cache);
++        vulkan_pipeline_cache = {};
++        const auto prepared = SdsDriverSnapshot(device, true, true);
++        if (!standalone_warmup && !prepared.empty()) {
++            // Use the prepared cache as the initial cache so startup does not need two live
++            // driver caches even when both seats are under memory pressure.
++            vulkan_pipeline_cache = LoadSdsDriverSnapshot(device, prepared);
++            if (vulkan_pipeline_cache) {
++                LOG_INFO(Render_Vulkan, "SDS loaded prepared shader driver cache {}",
++                         Common::FS::PathToUTF8String(prepared));
++            } else {
++                LOG_INFO(Render_Vulkan, "SDS prepared shader driver cache unavailable at {}",
++                         Common::FS::PathToUTF8String(prepared));
++            }
++        }
++        vulkan_pipeline_cache_found = static_cast<bool>(vulkan_pipeline_cache);
++        if (!vulkan_pipeline_cache) {
++            const bool existed = Common::FS::Exists(vulkan_pipeline_cache_filename);
++            vulkan_pipeline_cache =
++                LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, DRIVER_CACHE_VERSION);
++            vulkan_pipeline_cache_found = existed && Common::FS::Exists(vulkan_pipeline_cache_filename);
++            MergeSdsDriverSnapshot(device, vulkan_pipeline_cache, standalone_warmup);
++        }
+     }
+ 
+     struct {

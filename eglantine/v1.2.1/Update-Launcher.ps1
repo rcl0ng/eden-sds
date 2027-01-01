@@ -328,11 +328,11 @@ function Add-SdsRaceMetrics([string]$Source) {
 }
 
 function Add-SdsSharedWarmup([string]$Source) {
-    if ($Source.Contains('# SDS standalone MKW shader builder')) { return $Source }
+    if ($Source.Contains('# SDS standalone MKW shader builder')) { return (Add-SdsPreparedCachePath $Source) }
     if ($Source.Contains('# SDS shared shader warmup and RAM budget')) {
-        return $Source.Replace('# SDS shared shader warmup and RAM budget',
-                               '# SDS shared shader warmup and RAM budget' + [Environment]::NewLine +
-                               '    # SDS standalone MKW shader builder')
+        return (Add-SdsPreparedCachePath ($Source.Replace('# SDS shared shader warmup and RAM budget',
+                    '# SDS shared shader warmup and RAM budget' + [Environment]::NewLine +
+                    '    # SDS standalone MKW shader builder')))
     }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
@@ -368,5 +368,39 @@ function Add-SdsSharedWarmup([string]$Source) {
     $text = $text.Replace($seedCondition, '        if ($sdsTuning.ReadOnlySeed -or $sdsTuning.SharedShaderWarmup) {')
     $text = $text.Replace($seedPath, $seedPath + "`n" + $seedFlags.Replace("`r`n","`n"))
     $text = $text.Replace($ramFlag, $ramFlag + "`n" + $memoryFlags.Replace("`r`n","`n"))
+    return (Add-SdsPreparedCachePath ($text.Replace("`n",$newline)))
+}
+
+function Add-SdsPreparedCachePath([string]$Source) {
+    if ($Source.Contains('# SDS versioned driver cache pool')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $before = @'
+            $info.EnvironmentVariables['SDS_PIPELINE_CACHE_SEED'] = Join-Path $config "eglantine-cache-seeds\$seedKey"
+            if ($sdsTuning.SharedShaderWarmup) {
+                $info.EnvironmentVariables['SDS_SHARED_SHADER_POOL'] = $info.EnvironmentVariables['SDS_PIPELINE_CACHE_SEED']
+            }
+'@
+    $before = $before.Replace("`r`n","`n")
+    $first = $text.IndexOf($before,[StringComparison]::Ordinal)
+    if ($first -lt 0 -or $first -ne $text.LastIndexOf($before,[StringComparison]::Ordinal)) {
+        throw 'Cannot locate the SDS shader cache paths in the launcher.'
+    }
+    $after = @'
+            # SDS versioned driver cache pool
+            if ($sdsTuning.ReadOnlySeed) {
+                $info.EnvironmentVariables['SDS_PIPELINE_CACHE_SEED'] = Join-Path $config "eglantine-cache-seeds\$seedKey"
+            }
+            if ($sdsTuning.SharedShaderWarmup) {
+                $poolHash = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $poolKey = [BitConverter]::ToString($poolHash.ComputeHash(
+                        [Text.Encoding]::UTF8.GetBytes("sds-driver-v1|$($romStamp.ToUpperInvariant())"))).Replace('-', '')
+                } finally { $poolHash.Dispose() }
+                $info.EnvironmentVariables['SDS_SHARED_SHADER_POOL'] = Join-Path $config "eglantine-driver-pools\$poolKey"
+                Note "P$seat driver cache pool $poolKey"
+            }
+'@
+    $text = $text.Replace($before,$after.Replace("`r`n","`n"))
     return $text.Replace("`n",$newline)
 }

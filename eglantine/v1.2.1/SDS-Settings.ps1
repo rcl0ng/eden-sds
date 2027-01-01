@@ -212,10 +212,10 @@ function Build-SharedMkwShaderCache {
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
         $seedKey = [BitConverter]::ToString($hash.ComputeHash(
-            [Text.Encoding]::UTF8.GetBytes("$appStamp|$romStamp"))).Replace('-', '')
+            [Text.Encoding]::UTF8.GetBytes("sds-driver-v1|$($romStamp.ToUpperInvariant())"))).Replace('-', '')
     } finally { $hash.Dispose() }
 
-    $pool = Join-Path $configDir "eglantine-cache-seeds\$seedKey"
+    $pool = Join-Path $configDir "eglantine-driver-pools\$seedKey"
     $staging = Join-Path $pool ('builder-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $staging -Force
     try {
@@ -292,6 +292,7 @@ function Build-SharedMkwShaderCache {
         $settings = Read-SdsSettings
         $settings.SharedShaderWarmup = $true
         Save-SdsSettings $settings
+        Write-Host "Prepared cache: $destination"
         Write-Host 'Shared shader cache prepared. Z is on for the next launch.'
     } finally {
         Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
