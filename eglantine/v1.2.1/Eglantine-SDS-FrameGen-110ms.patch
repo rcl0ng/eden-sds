@@ -1,0 +1,61 @@
+diff --git a/src/video_core/renderer_vulkan/present/frame_gen_pacer.cpp b/src/video_core/renderer_vulkan/present/frame_gen_pacer.cpp
+index c38eb85..22c782e 100644
+--- a/src/video_core/renderer_vulkan/present/frame_gen_pacer.cpp
++++ b/src/video_core/renderer_vulkan/present/frame_gen_pacer.cpp
+@@ -15,7 +15,6 @@ namespace {
+ using Clock = std::chrono::steady_clock;
+ 
+ constexpr f32 INTERVAL_SMOOTHING = 0.25f;
+-constexpr f32 MINIMUM_BASE_RATE = 10.0f;
+ constexpr f32 BURST_CADENCE_RATIO = 3.0f;
+ constexpr f32 BURST_TARGET_RATIO = 2.0f;
+ constexpr f32 PROBE_THROUGHPUT_TOLERANCE = 0.95f;
+@@ -83,7 +82,7 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
+         }
+     }
+ 
+-    if (interval_seconds > 1.0f / MINIMUM_BASE_RATE) {
++    if (interval > FrameGenMaxBasePeriod) {
+         Stabilize(now);
+         return {};
+     }
+diff --git a/src/video_core/renderer_vulkan/present/frame_gen_pacer.h b/src/video_core/renderer_vulkan/present/frame_gen_pacer.h
+index bdc50b8..4883a0e 100644
+--- a/src/video_core/renderer_vulkan/present/frame_gen_pacer.h
++++ b/src/video_core/renderer_vulkan/present/frame_gen_pacer.h
+@@ -10,6 +10,9 @@
+ 
+ namespace Vulkan {
+ 
++// Leave 10 ms of scheduling headroom at a 10 FPS base cadence.
++inline constexpr auto FrameGenMaxBasePeriod = std::chrono::milliseconds{110};
++
+ struct FrameGenPlan {
+     size_t generations{};
+     bool warm{};
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index bf936f2..1799ebb 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -17,6 +17,7 @@
+ #include "common/thread.h"
+ #include "core/frontend/emu_window.h"
+ #include "common/sds_dual.h"
++#include "video_core/renderer_vulkan/present/frame_gen_pacer.h"
+ #include "video_core/renderer_vulkan/present/free_frame_queue.h"
+ #ifdef HAS_LSFG
+ #include "video_core/renderer_vulkan/present/lsfg_common.h"
+@@ -451,10 +452,10 @@ void PresentManager::PresentThread(std::stop_token token) {
+             const auto now = Clock::now();
+             if (!frame->is_generated) {
+                 if (has_last_real_arrival) {
++                    const auto real_period = now - last_real_arrival;
+                     const double dt_us = static_cast<double>(
+-                        std::chrono::duration_cast<std::chrono::microseconds>(now - last_real_arrival)
+-                            .count());
+-                    if (dt_us >= 4000.0 && dt_us <= 100000.0) {
++                        std::chrono::duration_cast<std::chrono::microseconds>(real_period).count());
++                    if (dt_us >= 4000.0 && real_period <= FrameGenMaxBasePeriod) {
+                         smoothed_base_period_us = smoothed_base_period_us * 0.8 + dt_us * 0.2;
+                     }
+                 }
