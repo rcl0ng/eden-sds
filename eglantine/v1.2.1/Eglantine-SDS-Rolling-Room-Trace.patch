@@ -1,0 +1,357 @@
+diff --git a/src/common/sds_session.h b/src/common/sds_session.h
+index cf8ad66..0092bb3 100644
+--- a/src/common/sds_session.h
++++ b/src/common/sds_session.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdio>
+@@ -8,16 +9,120 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <mutex>
++#include <string>
+ 
+ namespace Common::Sds {
+ 
++namespace Detail {
++
++struct TraceEntry {
++    long long epoch;
++    const char* name;
++    std::size_t bytes;
++    int source;
++    int destination;
++    int status;
++};
++
++template <std::size_t Capacity>
++struct TraceRing {
++    std::array<TraceEntry, Capacity> entries{};
++    std::size_t next{};
++    std::size_t count{};
++
++    void Push(TraceEntry entry) {
++        entries[next] = entry;
++        next = (next + 1) % Capacity;
++        if (count < Capacity) {
++            ++count;
++        }
++    }
++
++    void Write(std::FILE* file) const {
++        const auto start = (next + Capacity - count) % Capacity;
++        for (std::size_t i = 0; i < count; ++i) {
++            const auto& row = entries[(start + i) % Capacity];
++            std::fprintf(file, "%lld %s bytes=%zu from=%d to=%d status=%d\n",
++                         row.epoch, row.name, row.bytes, row.source, row.destination, row.status);
++        }
++    }
++};
++
++struct RecentTrace {
++    std::mutex mutex;
++    TraceRing<512> packets;
++    TraceRing<128> results;
++    std::chrono::steady_clock::time_point last_would_block{};
++    unsigned snapshots{};
++};
++
++inline RecentTrace& GetRecentTrace() {
++    static RecentTrace recent;
++    return recent;
++}
++
++inline const char* TracePath() {
++    static const char* const path = std::getenv("SDS_ROOM_TRACE");
++    return path;
++}
++
++inline long long TraceTime() {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::system_clock::now().time_since_epoch()).count();
++}
++
++} // namespace Detail
++
++inline void FlushRecentTrace(const char* reason) {
++    const auto* path = Detail::TracePath();
++    if (!path || !*path) {
++        return;
++    }
++    auto& recent = Detail::GetRecentTrace();
++    std::scoped_lock guard{recent.mutex};
++    // Keep the first failure even if the game repeatedly retries the connection.
++    if (recent.snapshots >= 4) {
++        return;
++    }
++    const auto sidecar = std::string{path} + ".recent.log";
++    if (auto* file = std::fopen(sidecar.c_str(), "a")) {
++        std::fprintf(file, "%lld snapshot=%u reason=%s\npackets=%zu\n",
++                     Detail::TraceTime(), ++recent.snapshots, reason, recent.packets.count);
++        recent.packets.Write(file);
++        std::fprintf(file, "socket-results=%zu\n", recent.results.count);
++        recent.results.Write(file);
++        std::fclose(file);
++    }
++}
++
+ template <int Event>
+ void Trace(const char* name, std::size_t bytes = 0, int source = 0, int destination = 0,
+            int status = 0) {
+-    static const char* const trace_path = std::getenv("SDS_ROOM_TRACE");
++    const auto* trace_path = Detail::TracePath();
+     if (!trace_path || !*trace_path) {
+         return;
+     }
++    const auto epoch = Detail::TraceTime();
++    {
++        auto& recent = Detail::GetRecentTrace();
++        std::scoped_lock guard{recent.mutex};
++        if constexpr (Event == 40) {
++            const auto now = std::chrono::steady_clock::now();
++            if (now - recent.last_would_block < std::chrono::milliseconds{100}) {
++                return;
++            }
++            recent.last_would_block = now;
++        }
++        const Detail::TraceEntry row{epoch, name, bytes, source, destination, status};
++        if constexpr (Event >= 40 || Event == 6) {
++            recent.results.Push(row);
++        } else {
++            recent.packets.Push(row);
++        }
++    }
++    if constexpr (Event >= 40 || Event == 6) {
++        return;
++    }
+     static std::atomic_uint printed{};
+     if (printed.fetch_add(1, std::memory_order_relaxed) >= 64) {
+         return;
+@@ -25,8 +130,6 @@ void Trace(const char* name, std::size_t bytes = 0, int source = 0, int destinat
+     static std::mutex lock;
+     std::scoped_lock guard{lock};
+     if (auto* file = std::fopen(trace_path, "a")) {
+-        const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+-            std::chrono::system_clock::now().time_since_epoch()).count();
+         std::fprintf(file, "%lld %s bytes=%zu from=%d to=%d status=%d\n",
+                      static_cast<long long>(epoch), name, bytes, source, destination, status);
+         std::fclose(file);
+diff --git a/src/core/hle/service/ldn/lan_discovery.cpp b/src/core/hle/service/ldn/lan_discovery.cpp
+index babe229..b135ec8 100644
+--- a/src/core/hle/service/ldn/lan_discovery.cpp
++++ b/src/core/hle/service/ldn/lan_discovery.cpp
+@@ -9,6 +9,8 @@
+ 
+ #include "core/hle/service/ldn/lan_discovery.h"
+ #include "common/random.h"
++#include "common/sds_race_metrics.h"
++#include "common/sds_session.h"
+ #include "core/internal_network/network.h"
+ #include "core/internal_network/network_interface.h"
+ #include "core/sds_mkw/guest_pacing.h"
+@@ -80,6 +82,11 @@ State LANDiscovery::GetState() const {
+ }
+ 
+ void LANDiscovery::SetState(State new_state) {
++    const auto phase = ::Common::Sds::race_phase.load(std::memory_order_relaxed);
++    if (state != new_state) {
++        ::Common::Sds::Trace<6>(::Common::Sds::RacePhaseName(phase).data(), 0,
++                                static_cast<int>(state), static_cast<int>(new_state));
++    }
+     state = new_state;
+     Core::SdsMkw::SetWireless(state == State::AccessPointCreated || state == State::StationConnected);
+ }
+@@ -327,6 +334,7 @@ Result LANDiscovery::Connect(const NetworkInfo& network_info_, const UserConfig&
+     });
+     if (!replied) {
+         SendPacket(Network::LDNPacketType::Disconnect, node_info, *host_ip);
++        ::Common::Sds::Trace<45>("ldn-connect-timeout", 0, 0, (*host_ip)[3]);
+         host_ip.reset();
+         return ResultAuthenticationTimeout;
+     }
+@@ -345,6 +353,9 @@ Result LANDiscovery::Disconnect() {
+ Result LANDiscovery::DisconnectImpl() {
+     if (host_ip) {
+         SendPacket(Network::LDNPacketType::Disconnect, node_info, *host_ip);
++        if (state == State::StationConnected) {
++            ::Common::Sds::FlushRecentTrace("ldn-local-disconnect");
++        }
+     }
+     host_ip.reset();
+ 
+@@ -572,6 +583,10 @@ void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {
+         if (state != State::AccessPointCreated || packet.data.size() != sizeof(NodeInfo)) {
+             break;
+         }
++        if (std::find(connected_clients.begin(), connected_clients.end(), packet.local_ip) !=
++            connected_clients.end()) {
++            ::Common::Sds::FlushRecentTrace("ldn-peer-disconnect");
++        }
+         LOG_INFO(Frontend, "Disconnect packet received!");
+ 
+         connected_clients.erase(
+diff --git a/src/core/internal_network/socket_proxy.cpp b/src/core/internal_network/socket_proxy.cpp
+index 603b8d8..eb9df90 100644
+--- a/src/core/internal_network/socket_proxy.cpp
++++ b/src/core/internal_network/socket_proxy.cpp
+@@ -222,18 +222,30 @@ std::pair<s32, Errno> ProxySocket::Receive(int flags, std::span<u8> message, Soc
+ 
+     std::unique_lock lock(packets_mutex);
+     if (closed) {
++        Common::Sds::Trace<42>("socket-recv-closed", 0, local_endpoint.portno,
++                                   peer_endpoint ? peer_endpoint->portno : 0,
++                                   static_cast<int>(Errno::BADF));
+         return {-1, Errno::BADF};
+     }
+     if (received_packets.empty()) {
+         if (!blocking || (flags & FLAG_MSG_DONTWAIT) != 0) {
++            Common::Sds::Trace<40>("socket-recv-would-block", 0, local_endpoint.portno,
++                                   peer_endpoint ? peer_endpoint->portno : 0,
++                                   static_cast<int>(Errno::AGAIN));
+             return {-1, Errno::AGAIN};
+         }
+         const u32 timeout = receive_timeout == 0 ? 5000 : receive_timeout;
+         if (!packets_cv.wait_for(lock, std::chrono::milliseconds{timeout},
+                                  [this] { return closed || !received_packets.empty(); })) {
++            Common::Sds::Trace<41>("socket-recv-timeout", 0, local_endpoint.portno,
++                                   peer_endpoint ? peer_endpoint->portno : 0,
++                                   static_cast<int>(Errno::AGAIN));
+             return {-1, Errno::AGAIN};
+         }
+         if (closed) {
++            Common::Sds::Trace<42>("socket-recv-closed", 0, local_endpoint.portno,
++                                   peer_endpoint ? peer_endpoint->portno : 0,
++                                   static_cast<int>(Errno::BADF));
+             return {-1, Errno::BADF};
+         }
+     }
+@@ -250,10 +262,10 @@ std::pair<s32, Errno> ProxySocket::ReceivePacket(int flags, std::span<u8> messag
+         addr->portno = packet.local_endpoint.portno;
+     }
+ 
+-    Common::Sds::Trace<32>("socket-read", packet.data.size(), packet.local_endpoint.portno,
+-                           packet.remote_endpoint.portno);
+     const std::span<const u8> unread = std::span{packet.data}.subspan(front_read_offset);
+     const std::size_t read_bytes = (std::min)(unread.size(), max_length);
++    Common::Sds::Trace<32>("socket-read", read_bytes, packet.local_endpoint.portno,
++                           packet.remote_endpoint.portno);
+     std::memcpy(message.data(), unread.data(), read_bytes);
+ 
+     if (socket_type != Type::STREAM && read_bytes < unread.size()) {
+@@ -363,6 +375,9 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
+ 
+     const auto room_ip = Network::GetRoomIPv4Address();
+     if (!room_ip) {
++        Common::Sds::Trace<43>("socket-send-netdown", message.size(),
++                               current_local_endpoint.portno, addr->portno,
++                               static_cast<int>(Errno::NETDOWN));
+         return {-1, Errno::NETDOWN};
+     }
+ 
+@@ -372,6 +387,9 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
+     packet.protocol = current_protocol;
+     packet.broadcast = IsRoomBroadcast(packet.remote_endpoint.ip, *room_ip);
+     if (packet.broadcast && !current_broadcast) {
++        Common::Sds::Trace<43>("socket-send-broadcast-rejected", message.size(),
++                               current_local_endpoint.portno, addr->portno,
++                               static_cast<int>(Errno::INVAL));
+         return {-1, Errno::INVAL};
+     }
+     packet.local_endpoint.ip = *room_ip;
+@@ -380,6 +398,9 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
+     std::copy(message.begin(), message.end(), std::back_inserter(packet.data));
+ 
+     if (!SendPacket(packet)) {
++        Common::Sds::Trace<43>("socket-send-netdown", message.size(),
++                               current_local_endpoint.portno, addr->portno,
++                               static_cast<int>(Errno::NETDOWN));
+         return {-1, Errno::NETDOWN};
+     }
+ 
+@@ -389,6 +410,8 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
+ Errno ProxySocket::Close() {
+     {
+         std::lock_guard guard(packets_mutex);
++        Common::Sds::Trace<44>("socket-close", 0, local_endpoint.portno,
++                               peer_endpoint ? peer_endpoint->portno : 0);
+         fd = INVALID_SOCKET;
+         closed = true;
+         received_packets = {};
+diff --git a/src/network/room.cpp b/src/network/room.cpp
+index 074dc60..0948338 100644
+--- a/src/network/room.cpp
++++ b/src/network/room.cpp
+@@ -18,6 +18,7 @@
+ #include "enet/enet.h"
+ #include "network/packet.h"
+ #include "network/room.h"
++#include "network/room_member.h"
+ #include "network/verify_user.h"
+ 
+ namespace Network {
+@@ -758,8 +759,11 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
+ 
+     in_packet.IgnoreBytes(sizeof(u8));
+ 
+-    in_packet.IgnoreBytes(sizeof(u8));
+-    in_packet.IgnoreBytes(sizeof(IPv4Address));
++    u8 ldn_type{};
++    IPv4Address local_ip{};
++    in_packet.Read(ldn_type);
++    in_packet.Read(local_ip);
++    const bool disconnect = ldn_type == static_cast<u8>(LDNPacketType::Disconnect);
+ 
+     IPv4Address remote_ip;
+     in_packet.Read(remote_ip);
+@@ -773,10 +777,13 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
+                                                  ENET_PACKET_FLAG_RELIABLE);
+ 
+     const auto& destination_address = remote_ip;
+-    Common::Sds::Trace<20>("ldn-in", event->packet->dataLength, 0,
+-                                    remote_ip[3], broadcast);
++    Common::Sds::Trace<20>("ldn-in", event->packet->dataLength, local_ip[3],
++                                    remote_ip[3], ldn_type);
+     if (!enet_packet) {
+         Common::Sds::Trace<21>("ldn-allocation-failed");
++        if (disconnect) {
++            Common::Sds::FlushRecentTrace("ldn-relay-disconnect-allocation-failed");
++        }
+         return;
+     }
+     if (broadcast) {
+@@ -819,6 +826,9 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
+         }
+     }
+     enet_host_flush(server);
++    if (disconnect) {
++        Common::Sds::FlushRecentTrace("ldn-relay-disconnect");
++    }
+ }
+ 
+ void Room::RoomImpl::HandleChatPacket(const ENetEvent* event) {
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index e4fd35a..74168d4 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -17,6 +17,7 @@
+ #include "common/thread.h"
+ #include "core/frontend/emu_window.h"
+ #include "common/sds_dual.h"
++#include "common/sds_session.h"
+ #include "video_core/renderer_vulkan/present/free_frame_queue.h"
+ #ifdef HAS_LSFG
+ #include "video_core/renderer_vulkan/present/lsfg_common.h"
+@@ -468,6 +469,8 @@ void PresentManager::PresentThread(std::stop_token token) {
+             const auto now = Clock::now();
+             const auto phase = Common::Sds::race_phase.load(std::memory_order_relaxed);
+             if (phase != race_phase) {
++                Common::Sds::Trace<7>(Common::Sds::RacePhaseName(phase).data(), 0,
++                                      static_cast<int>(race_phase), static_cast<int>(phase));
+                 LOG_INFO(Render_Vulkan, "SDS presentation phase: {} -> {}",
+                          Common::Sds::RacePhaseName(race_phase), Common::Sds::RacePhaseName(phase));
+                 race_phase = phase;

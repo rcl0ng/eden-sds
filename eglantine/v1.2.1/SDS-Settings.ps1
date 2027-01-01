@@ -38,6 +38,51 @@ $options = [ordered]@{
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
+function Invoke-SdsPerformanceTrace([ValidateSet('Start','Stop')][string]$Action) {
+    $wpr = Join-Path $env:SystemRoot 'System32\wpr.exe'
+    if (!(Test-Path -LiteralPath $wpr -PathType Leaf)) {
+        throw 'Windows Performance Recorder (wpr.exe) was not found.'
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Open SDS-Settings.bat as administrator to use CPU/GPU recording.'
+        }
+    } finally {
+        $identity.Dispose()
+    }
+
+    $instance = 'SDS-Eglantine'
+    $captureDir = Join-Path $configDir 'performance-trace'
+    $started = Join-Path $captureDir 'active-start.txt'
+    [void][IO.Directory]::CreateDirectory($captureDir)
+    if ($Action -eq 'Start') {
+        & $wpr -start CPU -start GPU -instancename $instance
+        if ($LASTEXITCODE -ne 0) { throw "WPR start failed (exit $LASTEXITCODE)." }
+        Set-Content -LiteralPath $started -Value (Get-Date -Format o) -Encoding UTF8
+        Write-Host 'CPU/GPU recording started in memory mode. Stop it shortly after the race or disconnect.'
+        return
+    }
+
+    # The collector only includes the last completed recording.
+    $stage = Join-Path (Split-Path -Parent $configDir) ('.sds-performance-' + [Guid]::NewGuid().ToString('N') + '.etl')
+    $capture = Join-Path $captureDir 'SDS-CPU-GPU.etl'
+    & $wpr -stop $stage -instancename $instance
+    if ($LASTEXITCODE -ne 0) {
+        throw "WPR stop failed (exit $LASTEXITCODE). Any partial recording is at $stage."
+    }
+    Move-Item -LiteralPath $stage -Destination $capture -Force
+    $begin = if (Test-Path -LiteralPath $started) { Get-Content -LiteralPath $started -Raw }
+    Set-Content -LiteralPath (Join-Path $captureDir 'SDS-CPU-GPU.txt') -Encoding UTF8 -Value @(
+        "Recording started $(([string]$begin).Trim())"
+        "Recording saved $(Get-Date -Format o)"
+        'Capture includes system-wide sampled CPU and GPU activity.'
+    )
+    Remove-Item -LiteralPath $started -ErrorAction SilentlyContinue
+    Write-Host "Recording saved at $capture. Use L to include it with the SDS logs."
+}
+
 function Get-AsyncPresentationStatus {
     foreach ($path in $profiles) {
         $source = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
@@ -357,12 +402,23 @@ while ($true) {
     $standaloneBuilder = Select-String -LiteralPath $launcher -SimpleMatch '# SDS standalone MKW shader builder' -Quiet
     if ($standaloneBuilder) { Write-Host 'BUILD  Prepare the MKW shader cache for both seats before launch' }
     Write-Host 'M  Capture a memory snapshot'
+    Write-Host 'TRACE     Start CPU/GPU recording (administrator)'
+    Write-Host 'STOPTRACE Save CPU/GPU recording'
     Write-Host 'L  Collect all SDS logs, config and memory into one ZIP'
     Write-Host 'LF Collect logs and full config for local use (includes credentials)'
     Write-Host 'X  Quit the entire SDS session, including RetroBat'
     Write-Host 'Q  Quit'
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($choice -eq 'Q') { break }
+    if ($choice -in 'TRACE','STOPTRACE') {
+        try {
+            $action = if ($choice -eq 'TRACE') { 'Start' } else { 'Stop' }
+            Invoke-SdsPerformanceTrace -Action $action
+        } catch {
+            Write-Warning $_.Exception.Message
+        }
+        continue
+    }
     $helper = switch ($choice) {
         'A' { 'NX-Graphics-Tests.ps1' }
         'B' { 'NX-Graphics-Tests.ps1' }

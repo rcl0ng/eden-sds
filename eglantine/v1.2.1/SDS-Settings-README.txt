@@ -49,6 +49,17 @@ The ZIP goes under SDS-Diagnostics next to the settings picker. You can
 collect while the game is running. Collection.txt records file timestamps
 and any omissions. Review the archive before sharing it.
 
+The rolling network trace saves .recent.log snapshots beside the room and
+seat logs when an LDN disconnect is observed. It records packet sizes, routes,
+socket outcomes and phase markers. Packet contents are excluded.
+
+For a short CPU/GPU recording, open SDS-Settings.bat as administrator and
+choose TRACE from pregame. Choose STOPTRACE just after the race or disconnect,
+then L. L includes the latest completed recording from the SDS config folder.
+The recording contains system-wide CPU samples and GPU activity. Windows
+Performance Analyzer can show process activity and CPU stacks. Exact emulator
+function names depend on matching symbols from the build.
+
 X lists matching SDS processes and asks for YES before force-quitting.
 This disconnects both streams and can interrupt saves. It targets Sunshine
 Dual Screen, the two SDS Eglantine paths, and the legacy SDS room path.
