@@ -39,7 +39,11 @@ taken during gameplay.
 
 L collects a memory snapshot, both seats' logs, live SDS and Sunshine logs,
 room and launcher logs, and the SunshineDualScreen config tree, including
-older session traces. Known credential and key paths are skipped.
+older session traces. It also captures selected renderer, CPU, core and system
+settings for both seats, including Mario Kart World overrides when present.
+Seat INIs show saved settings at collection time. Match launcher and emulator
+logs to the relevant session for effective launch settings and race behavior.
+Known credential and key paths are skipped.
 LF includes private config for a local-only copy, including pairing state.
 The ZIP goes under SDS-Diagnostics next to the settings picker. You can
 collect while the game is running. Collection.txt records file timestamps

@@ -26,19 +26,49 @@ $summary = [Collections.Generic.List[string]]::new()
 $summary.Add("Collected $(Get-Date -Format o)")
 $summary.Add('Logs copied during play can end mid-session. Check timestamps before comparing files.')
 $summary.Add('The memory snapshot reflects collection time.')
+$summary.Add('P1/settings and P2/settings are saved values at collection time. Keep the INI default markers when comparing.')
+$summary.Add('For running-session overrides, use the matching launch in launcher.log and the effective Vulkan and race pacing lines in the emulator logs.')
 if ($IncludePrivateConfig) {
     $summary.Add('Full config requested. This archive can contain Sunshine credentials, keys, and pairing state.')
 } else {
     $summary.Add('Known Sunshine credential files and key directories are excluded. Review before sharing.')
 }
 
-function Add-DiagnosticFile([string]$Path, [string]$EntryName) {
+function Add-DiagnosticFile([string]$Path, [string]$EntryName, [switch]$PerformanceIni) {
     $sourceStream = $null
     $targetStream = $null
     try {
         $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
         $sourceStream = [IO.File]::Open($Path, 'Open', 'Read', $share)
         $lastWrite = [IO.File]::GetLastWriteTime($Path).ToString('o')
+        if ($PerformanceIni) {
+            $reader = [IO.StreamReader]::new($sourceStream)
+            try {
+                $source = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+            $sections = [regex]::Matches($source,
+                '(?im)^[ \t]*\[(?<name>Renderer(?:Advanced)?|Core|Cpu|System)\][ \t]*\r?\n(?<body>[\s\S]*?)(?=^[ \t]*\[|\z)')
+            $values = [Collections.Generic.List[string]]::new()
+            $values.Add('; Saved configuration at collection time. Default and global inheritance markers are retained.')
+            foreach ($section in $sections) {
+                $name = $section.Groups['name'].Value
+                $values.Add("[$name]")
+                foreach ($line in ($section.Groups['body'].Value -split '\r?\n')) {
+                    if ($line -notmatch '^[ \t]*[a-zA-Z0-9_\\]+[ \t]*=') { continue }
+                    if ($name -eq 'System' -and $line -notmatch '^[ \t]*(?:use_docked_mode|console_mode|speed_limit|use_speed_limit)(?:\\(?:default|use_global|global))?[ \t]*=') { continue }
+                    $values.Add($line)
+                }
+            }
+            if ($values.Count -eq 1) { $summary.Add("No matching settings sections in $EntryName") }
+            $entry = $archive.CreateEntry($EntryName)
+            $writer = [IO.StreamWriter]::new($entry.Open())
+            try { foreach ($line in $values) { $writer.WriteLine($line) } }
+            finally { $writer.Dispose() }
+            $summary.Add("Included selected settings in $EntryName (source last written $lastWrite)")
+            return
+        }
         $entry = $archive.CreateEntry($EntryName)
         $targetStream = $entry.Open()
         # Snapshot the current length so ongoing writes cannot extend the collection.
@@ -148,6 +178,16 @@ try {
         $seatPath = Join-Path $rootPath "emulators\SDS-NX2-$seat"
         if ($seat -eq 'Room' -and !(Test-Path -LiteralPath $seatPath -PathType Container)) { continue }
         Add-DiagnosticFolder $seatPath "$seat/root" -TopLevelLogs
+        if ($seat -ne 'Room') {
+            $seatConfig = Join-Path $seatPath 'user\config'
+            Add-DiagnosticFile (Join-Path $seatConfig 'sdl2-config.ini') "$seat/settings/sdl2-config.ini" -PerformanceIni
+            $titleConfig = Join-Path $seatConfig 'custom\0400C3F00006E000.ini'
+            if (Test-Path -LiteralPath $titleConfig -PathType Leaf) {
+                Add-DiagnosticFile $titleConfig "$seat/settings/custom/0400C3F00006E000.ini" -PerformanceIni
+            } else {
+                $summary.Add("No Mario Kart World per-game INI found for $seat at $titleConfig")
+            }
+        }
         foreach ($name in 'user\log','user\logs','log','logs') {
             $logDir = Join-Path $seatPath $name
             if (Test-Path -LiteralPath $logDir -PathType Container) {
