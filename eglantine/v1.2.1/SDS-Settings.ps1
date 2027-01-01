@@ -31,6 +31,7 @@ $options = [ordered]@{
     MkwAutoFps = 'Mario Kart World 1.8.0 linked race Auto 60/30/20/15'
     NvidiaDlss = 'Request NVIDIA DLSS where temporal inputs are available'
     NvidiaReflex = 'Request NVIDIA Reflex render pacing'
+    CadenceFrameGen2x = 'Cadence-aware 2x frame gen on both seats (requires frame gen and async Vulkan)'
     LegacyRoom = 'Use the old SDS-NX2-Room executable'
 }
 $renderer = [regex]'(?im)^\[Renderer\][^\r\n]*\r?\n(?<body>[\s\S]*?)(?=^\[|\z)'
@@ -196,6 +197,9 @@ while ($true) {
         $sessionKeys['K'] = 'MkwAutoFps'
         $sessionKeys['J'] = 'NvidiaDlss'
         $sessionKeys['N'] = 'NvidiaReflex'
+    }
+    if (Select-String -LiteralPath $launcher -SimpleMatch '# SDS cadence-aware frame gen' -Quiet) {
+        $sessionKeys['H'] = 'CadenceFrameGen2x'
     }
     if ($sessionBuild) {
         foreach ($entry in $sessionKeys.GetEnumerator()) {

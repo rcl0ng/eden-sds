@@ -51,9 +51,11 @@ function Assert-WindowsX64([string]$Path) {
 
 $exe = Join-Path $PSScriptRoot 'Payload\eden-cli.exe'
 $hashPath = Join-Path $PSScriptRoot 'Payload\eden-cli.sha256'
+$cadenceStamp = Join-Path $PSScriptRoot 'Payload\sds-cadence-2x.sha256'
 if (!$Rollback -and $BuildIfMissing -and
     (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
-     !(Test-Path -LiteralPath $hashPath -PathType Leaf))) {
+     !(Test-Path -LiteralPath $hashPath -PathType Leaf) -or
+     !(Test-Path -LiteralPath $cadenceStamp -PathType Leaf))) {
     if (Get-Process -Name 'eden-cli','eglantine*','SDS-NX2-Room' -ErrorAction SilentlyContinue) {
         throw 'Close both Eglantine instances and the local room before starting the build and install.'
     }
@@ -99,10 +101,9 @@ try {
         if ($payloadDigest -notmatch '^[a-fA-F0-9]{64}$' -or (Get-Digest $exe) -ine $payloadDigest) {
             throw 'The payload SHA-256 does not match its manifest.'
         }
-        $dualStamp = Join-Path $PSScriptRoot 'Payload\sds-auto-graphics-v4.sha256'
-        if (!(Test-Path -LiteralPath $dualStamp -PathType Leaf) -or
-            (Get-Content -LiteralPath $dualStamp -Raw).Trim() -ine $payloadDigest) {
-            throw 'This payload predates the Auto and graphics build. Run Build.bat successfully before installing.'
+        if (!(Test-Path -LiteralPath $cadenceStamp -PathType Leaf) -or
+            (Get-Content -LiteralPath $cadenceStamp -Raw).Trim() -ine $payloadDigest) {
+            throw 'This payload predates cadence-aware 2x frame generation. Run Build.bat successfully before installing.'
         }
         Assert-WindowsX64 $exe
     }

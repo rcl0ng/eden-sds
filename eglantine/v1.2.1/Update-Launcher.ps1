@@ -260,7 +260,7 @@ function Add-SdsSessionPerformance([string]$Source) {
 
 
 function Add-SdsAutoGraphics([string]$Source) {
-    if ($Source.Contains('# SDS Auto graphics v4')) { return $Source }
+    if ($Source.Contains('# SDS Auto graphics v4')) { return (Add-SdsCadenceFrameGen $Source) }
     $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
     $text = $Source.Replace("`r`n", "`n")
     $settings = '    RollingLogs = $false'
@@ -285,5 +285,25 @@ function Add-SdsAutoGraphics([string]$Source) {
 '@
     $text = $text.Replace($settings,$settings + "`n" + $addedSettings.Replace("`r`n","`n"))
     $text = $text.Replace($flags,$addedFlags.Replace("`r`n","`n") + "`n" + $flags)
+    return (Add-SdsCadenceFrameGen ($text.Replace("`n",$newline)))
+}
+
+function Add-SdsCadenceFrameGen([string]$Source) {
+    if ($Source.Contains('# SDS cadence-aware frame gen')) { return $Source }
+    $newline = if ($Source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $text = $Source.Replace("`r`n", "`n")
+    $setting = '    NvidiaReflex = $false'
+    $flag = '        $info.EnvironmentVariables[''SDS_ENABLE_REFLEX''] = [string][int]$sdsTuning.NvidiaReflex'
+    foreach ($anchor in $setting,$flag) {
+        $first = $text.IndexOf($anchor,[StringComparison]::Ordinal)
+        if ($first -lt 0 -or $first -ne $text.LastIndexOf($anchor,[StringComparison]::Ordinal)) {
+            throw "Cannot safely add cadence-aware frame generation. Check this line: $anchor"
+        }
+    }
+    $text = $text.Replace($setting, $setting + "`n" + '    # SDS cadence-aware frame gen' +
+                         "`n" + '    CadenceFrameGen2x = $false')
+    $addedFlag = '        $info.EnvironmentVariables[''SDS_FRAME_GEN_CADENCE_2X''] = [string][int]$sdsTuning.CadenceFrameGen2x'
+    $addedLog = '        Note "P$seat CadenceFrameGen2x=$($sdsTuning.CadenceFrameGen2x)"'
+    $text = $text.Replace($flag, $flag + "`n" + $addedFlag + "`n" + $addedLog)
     return $text.Replace("`n",$newline)
 }

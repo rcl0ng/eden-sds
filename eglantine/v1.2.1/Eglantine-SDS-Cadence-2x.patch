@@ -1,0 +1,378 @@
+diff --git a/src/video_core/renderer_vulkan/present/frame_gen.cpp b/src/video_core/renderer_vulkan/present/frame_gen.cpp
+index 84925ee..b84f247 100644
+--- a/src/video_core/renderer_vulkan/present/frame_gen.cpp
++++ b/src/video_core/renderer_vulkan/present/frame_gen.cpp
+@@ -275,6 +275,19 @@ size_t FrameGen::WantedGenerations(size_t capacity) {
+     return plan.generations;
+ }
+ 
++SdsFrameCadence::Duration FrameGen::PlanCadence(SdsFrameCadence::Clock::time_point arrival,
++                                               bool has_spare_frame) {
++    const auto half_period = sds_cadence.Observe(arrival);
++    if (!has_spare_frame || unavailable || half_period == SdsFrameCadence::Duration::zero()) {
++        plan = {};
++        generated = false;
++        warm_streak = 0;
++        return {};
++    }
++    plan = {.generations = 1, .warm = true};
++    return half_period;
++}
++
+ size_t FrameGen::GeneratedFrameCount() const {
+     return generated ? last_generations : 0;
+ }
+diff --git a/src/video_core/renderer_vulkan/present/frame_gen.h b/src/video_core/renderer_vulkan/present/frame_gen.h
+index b4cfa1c..586f386 100644
+--- a/src/video_core/renderer_vulkan/present/frame_gen.h
++++ b/src/video_core/renderer_vulkan/present/frame_gen.h
+@@ -13,6 +13,7 @@
+ #include "video_core/renderer_vulkan/present/lsfg_chain.h"
+ #include "video_core/renderer_vulkan/present/lsfg_shaders.h"
+ #include "video_core/renderer_vulkan/present/fsr3_frame_gen.h"
++#include "video_core/renderer_vulkan/present/sds_frame_cadence.h"
+ #include "video_core/vulkan_common/vulkan_memory_allocator.h"
+ 
+ namespace Vulkan {
+@@ -37,6 +38,8 @@ public:
+     void Process(const Device& device, Frame* frame, VkFormat format, VkExtent2D guest_extent);
+ 
+     [[nodiscard]] size_t WantedGenerations(size_t capacity);
++    [[nodiscard]] SdsFrameCadence::Duration PlanCadence(SdsFrameCadence::Clock::time_point arrival,
++                                                       bool has_spare_frame);
+ 
+     [[nodiscard]] size_t GeneratedFrameCount() const;
+ 
+@@ -53,6 +56,7 @@ private:
+     std::optional<LsfgChain> chain;
+     std::optional<Fsr3FrameGen> fsr3_chain;
+     FrameGenPacer pacer;
++    SdsFrameCadence sds_cadence;
+     FrameGenPlan plan{};
+     VkExtent2D peak_guest_extent{};
+     VkExtent2D built_extent{};
+diff --git a/src/video_core/renderer_vulkan/present/sds_frame_cadence.h b/src/video_core/renderer_vulkan/present/sds_frame_cadence.h
+new file mode 100644
+index 0000000..9e81c5e
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/present/sds_frame_cadence.h
+@@ -0,0 +1,45 @@
++// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <optional>
++
++namespace Vulkan {
++
++class SdsFrameCadence {
++public:
++    using Clock = std::chrono::steady_clock;
++    using Duration = std::chrono::nanoseconds;
++
++    [[nodiscard]] Duration Observe(Clock::time_point now) {
++        using namespace std::chrono_literals;
++
++        if (!last_arrival) {
++            last_arrival = now;
++            return {};
++        }
++
++        const auto sample = std::chrono::duration_cast<Duration>(now - *last_arrival);
++        last_arrival = now;
++        if (sample <= Duration::zero()) {
++            period = {};
++            return {};
++        }
++        if (period == Duration::zero() || sample < period / 2 || sample / 2 >= period) {
++            period = sample;
++            return {};
++        }
++
++        period += (sample - period) / 4;
++        return std::min(period / 2, Duration{65ms});
++    }
++
++private:
++    std::optional<Clock::time_point> last_arrival;
++    Duration period{};
++};
++
++} // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index c6527d4..9a5da70 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -22,6 +22,7 @@
+ #include "common/logging.h"
+ #include <ranges>
+ #include "common/scope_exit.h"
++#include "common/sds_dual.h"
+ #include "common/settings.h"
+ #include "core/core_timing.h"
+ #include "core/frontend/graphics_context.h"
+@@ -263,6 +264,13 @@ std::string RendererVulkan::GetDeviceDriverVersion() const {
+ }
+ 
+ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
++#ifdef HAS_LSFG
++    static const bool cadence_requested = Common::Sds::Enabled("SDS_FRAME_GEN_CADENCE_2X");
++    const bool cadence_2x = cadence_requested && Settings::values.frame_gen.GetValue() &&
++                            present_manager.UsesPresentThread();
++    const auto arrival =
++        cadence_2x ? SdsFrameCadence::Clock::now() : SdsFrameCadence::Clock::time_point{};
++#endif
+     const auto gpu_time = scheduler.ScopedGpuTime(GpuTime::Present);
+     SCOPE_EXIT {
+         render_window.OnFrameDisplayed();
+@@ -288,28 +296,48 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
+                                swapchain.GetImageViewFormat());
+ 
+ #ifdef HAS_LSFG
+-    void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
++    SdsFrameCadence::Duration half_period{};
++    bool process_frame = true;
++    if (cadence_2x) {
++        // Submit the real draw before any optional motion processing.
++        scheduler.Flush(*frame->render_ready);
++        const bool admit = frame->storage_view && present_manager.CanQueueCadenceFrame();
++        half_period = frame_gen.PlanCadence(arrival, admit);
++        process_frame = admit;
++    } else {
++        void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
++    }
+ 
+-    frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
+-                      GuestExtent(framebuffers));
++    if (process_frame) {
++        frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
++                          GuestExtent(framebuffers));
++    }
+ 
+     const size_t generated_frames = frame_gen.GeneratedFrameCount();
+     for (size_t generation = 0; generation < generated_frames; ++generation) {
+-        Frame* generated = present_manager.TryGetRenderFrame();
++        Frame* generated = present_manager.TryGetRenderFrame(cadence_2x);
+         if (!generated) {
+             break;
+         }
+         generated->is_generated = true;
+         generated->generation_index = static_cast<u32>(generation);
+         generated->generation_count = static_cast<u32>(generated_frames);
++        generated->cadence_arrival = arrival;
++        generated->cadence_half_period = half_period;
+         blit_swapchain.PrepareFrame(device, generated, layout);
++        if (cadence_2x && !generated->storage_view) {
++            present_manager.ReturnFrame(generated);
++            break;
++        }
+         frame_gen.GenerateInto(device, generated, generation);
+         scheduler.Flush(*generated->render_ready);
+         present_manager.Present(generated);
+     }
++    if (!cadence_2x)
+ #endif
+-
+-    scheduler.Flush(*frame->render_ready);
++    {
++        scheduler.Flush(*frame->render_ready);
++    }
+ 
+     present_manager.Present(frame);
+ #ifdef HAS_LSFG
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index bf936f2..9427cc2 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -201,13 +201,24 @@ Frame* PresentManager::GetRenderFrame() {
+     });
+ }
+ 
+-Frame* PresentManager::TryGetRenderFrame() {
++bool PresentManager::CanQueueCadenceFrame() {
++    std::scoped_lock lock{queue_mutex, free_mutex};
++    return present_queue.empty() && !presenting_frame && !wake_present_hold &&
++           free_queue.size() >= 2 && free_queue.front()->present_done.GetStatus() == VK_SUCCESS;
++}
++
++Frame* PresentManager::TryGetRenderFrame(bool reserve_real_frame) {
+     std::unique_lock lock{free_mutex};
+-    if (free_queue.empty()) {
+-        return nullptr;
++    auto first = free_queue.begin();
++    if (reserve_real_frame) {
++        if (free_queue.size() < 2 || (*first)->present_done.GetStatus() != VK_SUCCESS) {
++            return nullptr;
++        }
++        // Preserve the oldest ready buffer for the next real frame.
++        ++first;
+     }
+ 
+-    for (auto it = free_queue.begin(); it != free_queue.end(); ++it) {
++    for (auto it = first; it != free_queue.end(); ++it) {
+         Frame* frame = *it;
+         const VkResult status = frame->present_done.GetStatus();
+         if (status == VK_NOT_READY) {
+@@ -431,6 +442,7 @@ void PresentManager::PresentThread(std::stop_token token) {
+     bool has_pending_generated = false;
+     bool has_last_present_done = false;
+     u32 pending_generation_count = 1;
++    std::chrono::nanoseconds pending_cadence_hold{};
+     double smoothed_base_period_us = 25000.0;
+ 
+     std::vector<double> present_intervals_ms;
+@@ -449,6 +461,20 @@ void PresentManager::PresentThread(std::stop_token token) {
+             frame_cv.notify_one();
+ 
+             const auto now = Clock::now();
++            const bool optional = frame->is_generated && frame->cadence_half_period.count() > 0;
++            if (optional && (present_queue.size() > 1 || wake_present_hold ||
++                             now - frame->cadence_arrival >= frame->cadence_half_period)) {
++                presenting_frame = false;
++                frame_cv.notify_all();
++
++                void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
++                // This image has already been submitted. Consume its semaphore before recycling.
++                DiscardFrame(frame);
++                std::scoped_lock fl{free_mutex};
++                free_queue.push_back(frame);
++                free_cv.notify_one();
++                continue;
++            }
+             if (!frame->is_generated) {
+                 if (has_last_real_arrival) {
+                     const double dt_us = static_cast<double>(
+@@ -515,11 +541,18 @@ void PresentManager::PresentThread(std::stop_token token) {
+                 const s64 offset_us = static_cast<s64>(
+                     smoothed_base_period_us * static_cast<double>(pending_generation_count) /
+                     static_cast<double>(total_steps));
+-                hold_until = last_generated_present + std::chrono::microseconds(offset_us);
++                const auto spacing = pending_cadence_hold.count() > 0
++                                         ? pending_cadence_hold
++                                         : std::chrono::microseconds(offset_us);
++                hold_until = last_generated_present + spacing;
+                 has_pending_generated = false;
+             }
+ 
+-            if (now < hold_until && present_queue.empty() && !wake_present_hold) {
++            if (now < hold_until && present_queue.empty() && !wake_present_hold &&
++                pending_cadence_hold.count() > 0) {
++                frame_cv.wait_until(lock, token, hold_until,
++                                    [this] { return !present_queue.empty() || wake_present_hold; });
++            } else if (now < hold_until && present_queue.empty() && !wake_present_hold) {
+                 const auto coarse_deadline = hold_until - std::chrono::microseconds(1000);
+                 if (now < coarse_deadline) {
+                     frame_cv.wait_until(lock, token, coarse_deadline, [this] {
+@@ -536,16 +569,20 @@ void PresentManager::PresentThread(std::stop_token token) {
+                 }
+             }
+ 
++            if (!frame->is_generated) {
++                pending_cadence_hold = {};
++            }
+             presenting_frame = false;
+             frame_cv.notify_all();
+ 
+             void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
+-            CopyToSwapchain(frame);
++            const bool presented = CopyToSwapchain(frame);
+ 
+             const auto done_now = Clock::now();
+-            if (frame->is_generated && frame->generation_index == 0) {
++            if (frame->is_generated && frame->generation_index == 0 && (!optional || presented)) {
+                 last_generated_present = done_now;
+                 pending_generation_count = std::max<u32>(1u, frame->generation_count);
++                pending_cadence_hold = frame->cadence_half_period;
+                 has_pending_generated = true;
+             }
+             if (frame->is_generated) {
+@@ -656,7 +693,7 @@ void PresentManager::CheckPresentationResult(VkResult result, const char* operat
+     vk::Check(result);
+ }
+ 
+-void PresentManager::CopyToSwapchain(Frame* frame) {
++bool PresentManager::CopyToSwapchain(Frame* frame) {
+     bool recreate = surface_needs_recreation || swapchain.NeedsRecreation() ||
+                     swapchain.GetWidth() != frame->width || swapchain.GetHeight() != frame->height;
+     VkResult retry_result = VK_SUCCESS;
+@@ -712,7 +749,7 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
+             break;
+         default:
+             CheckPresentationResult(result, "acquire swapchain image", *frame);
+-            return;
++            return false;
+         }
+     }
+ 
+@@ -724,9 +761,10 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
+         presentation_unavailable = true;
+     }
+     DiscardFrame(frame);
++    return false;
+ }
+ 
+-void PresentManager::SubmitToSwapchain(Frame* frame) {
++bool PresentManager::SubmitToSwapchain(Frame* frame) {
+     const vk::CommandBuffer cmdbuf{frame->cmdbuf};
+     const VkCommandBufferBeginInfo begin_info{
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+@@ -894,17 +932,17 @@ void PresentManager::SubmitToSwapchain(Frame* frame) {
+     case VK_SUCCESS:
+     case VK_SUBOPTIMAL_KHR:
+         sds_hud_rates.Presented();
+-        break;
++        return true;
+     case VK_ERROR_OUT_OF_DATE_KHR:
+-        break;
++        return false;
+     case VK_ERROR_SURFACE_LOST_KHR:
+         LOG_DEBUG(Render_Vulkan, "Surface lost after swapchain copy (frame {}x{})", frame->width,
+                   frame->height);
+         surface_needs_recreation = true;
+-        break;
++        return false;
+     default:
+         CheckPresentationResult(result, "present swapchain image", *frame);
+-        break;
++        return false;
+     }
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.h b/src/video_core/renderer_vulkan/vk_present_manager.h
+index b0a553f..392cf6d 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.h
++++ b/src/video_core/renderer_vulkan/vk_present_manager.h
+@@ -51,6 +51,8 @@ struct Frame {
+     bool is_generated{};
+     u32 generation_index{};
+     u32 generation_count{};
++    std::chrono::steady_clock::time_point cadence_arrival{};
++    std::chrono::nanoseconds cadence_half_period{};
+ };
+ 
+ class PresentManager {
+@@ -67,7 +69,8 @@ public:
+     Frame* GetRenderFrame();
+ 
+     void EnablePresentThread();
+-    Frame* TryGetRenderFrame();
++    [[nodiscard]] bool CanQueueCadenceFrame();
++    Frame* TryGetRenderFrame(bool reserve_real_frame = false);
+ 
+     void Present(Frame* frame);
+ 
+@@ -100,9 +103,9 @@ public:
+ private:
+     void PresentThread(std::stop_token token);
+ 
+-    void CopyToSwapchain(Frame* frame);
++    bool CopyToSwapchain(Frame* frame);
+ 
+-    void SubmitToSwapchain(Frame* frame);
++    bool SubmitToSwapchain(Frame* frame);
+ 
+     [[nodiscard]] VkResult RecreateSwapchain(Frame* frame);
+ 
