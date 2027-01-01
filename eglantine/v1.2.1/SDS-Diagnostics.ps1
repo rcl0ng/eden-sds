@@ -9,31 +9,109 @@ $rootPath = (Resolve-Path -LiteralPath $Root).ProviderPath
 $sdsPath = Join-Path $rootPath 'SunshineDualScreen'
 $configDir = Join-Path $sdsPath 'config'
 
-if ($Action -eq 'ForceQuit') {
-    $gamePaths = @(foreach ($seat in 1,2) {
+function Get-SdsSessionProcesses {
+    $snapshot = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,ExecutablePath,CommandLine)
+    $byId = @{}
+    $children = @{}
+    foreach ($entry in $snapshot) {
+        $processId = [int]$entry.ProcessId
+        $parentId = [int]$entry.ParentProcessId
+        $byId[$processId] = $entry
+        if (!$children.ContainsKey($parentId)) {
+            $children[$parentId] = [Collections.Generic.List[object]]::new()
+        }
+        $children[$parentId].Add($entry)
+    }
+
+    $rootPrefix = $rootPath.TrimEnd('\') + '\'
+    $hostPrefix = $sdsPath.TrimEnd('\') + '\'
+    $hostExe = Join-Path $sdsPath 'SunshineDualScreen.exe'
+    $retroBatExe = Join-Path $rootPath 'retrobat.exe'
+    $seatExes = @(foreach ($seat in 1,2) {
         Join-Path $rootPath "emulators\SDS-NX2-P$seat\eden-cli.exe"
     })
-    $roomPath = Join-Path $rootPath 'emulators\SDS-NX2-Room\SDS-NX2-Room.exe'
-    $targets = @(Get-Process -Name 'SunshineDualScreen','eden-cli','SDS-NX2-Room' -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessName -eq 'SunshineDualScreen' -or $_.Path -in $gamePaths -or $_.Path -eq $roomPath })
-    if (!$targets.Count) {
-        Write-Host 'No matching SDS processes are running.'
-        return
+    $roomExe = Join-Path $rootPath 'emulators\SDS-NX2-Room\SDS-NX2-Room.exe'
+    $workerPattern = '(?i)(?:^|\s)-(?:file|f)\s+"?' + [regex]::Escape($hostPrefix) +
+        '(?:LinkSession|Start(?:-[^"\r\n]+)?|Watch(?:-[^"\r\n]+)?|Launch-[^"\r\n]+)\.ps1(?:"|\s|$)'
+    $roots = [Collections.Generic.Queue[object]]::new()
+
+    foreach ($entry in $snapshot) {
+        $path = [string]$entry.ExecutablePath
+        $underRoot = $path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+        if ($path -in $seatExes -or $path -eq $roomExe -or $path -eq $retroBatExe -or
+            $path -eq $hostExe -or ($underRoot -and $entry.Name -eq 'emulationstation.exe') -or
+            ($path.StartsWith($hostPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+             $entry.Name -eq 'SDS-NativeRunner.exe') -or
+            ($entry.Name -in 'powershell.exe','pwsh.exe' -and $entry.CommandLine -match $workerPattern)) {
+            $roots.Enqueue($entry)
+        }
     }
-    $targets | Select-Object ProcessName,Id,Path | Format-Table -AutoSize | Out-Host
-    if ((Read-Host 'Force-quit these processes and disconnect both streams? Type YES').Trim() -ne 'YES') {
-        Write-Host 'Force quit canceled.'
-        return
+
+    foreach ($seat in 1,2) {
+        $marker = Get-Item -LiteralPath (Join-Path $configDir "p$seat.pid") -ErrorAction SilentlyContinue
+        if (!$marker) { continue }
+        $markerId = 0
+        try { $markerValue = Get-Content -LiteralPath $marker.FullName -TotalCount 1 -ErrorAction Stop }
+        catch { continue }
+        if (![int]::TryParse([string]$markerValue, [ref]$markerId) -or !$byId.ContainsKey($markerId)) {
+            continue
+        }
+        $entry = $byId[$markerId]
+        $path = [string]$entry.ExecutablePath
+        if ($entry.CreationDate -and $entry.CreationDate.ToUniversalTime() -le $marker.LastWriteTimeUtc -and
+            $path.StartsWith($rootPrefix + 'emulators\', [StringComparison]::OrdinalIgnoreCase)) {
+            $roots.Enqueue($entry)
+        }
     }
-    foreach ($process in $targets) {
-        try {
-            if (!$process.HasExited) {
-                Stop-Process -InputObject $process -Force -ErrorAction Stop
-                if (!$process.WaitForExit(3000)) { throw 'Process exit timed out.' }
+
+    $owned = @{}
+    while ($roots.Count) {
+        $entry = $roots.Dequeue()
+        $processId = [int]$entry.ProcessId
+        if ($owned.ContainsKey($processId) -or !$entry.CreationDate -or $processId -eq $PID) { continue }
+        $owned[$processId] = $entry
+        if (!$children.ContainsKey($processId)) { continue }
+        foreach ($child in $children[$processId]) {
+            if ($child.CreationDate -and $child.CreationDate -ge $entry.CreationDate) {
+                $roots.Enqueue($child)
             }
-            Write-Host "Stopped $($process.ProcessName) (PID $($process.Id))."
+        }
+    }
+
+    # Capture descendants before stopping any parents. End the stream host last.
+    $owned.Values | Sort-Object @{Expression={ $_.ExecutablePath -eq $hostExe }}, @{Expression='CreationDate'; Descending=$true}
+}
+
+if ($Action -eq 'ForceQuit') {
+    $targets = @(Get-SdsSessionProcesses)
+    if (!$targets.Count) {
+        Write-Host 'No SDS session processes are running.'
+        return
+    }
+    $targets | Select-Object Name,ProcessId,ExecutablePath | Format-Table -AutoSize | Out-Host
+    if ((Read-Host 'Quit the entire SDS session, including RetroBat and both streams? Type YES').Trim() -ne 'YES') {
+        Write-Host 'Quit Session canceled.'
+        return
+    }
+
+    foreach ($entry in (Get-SdsSessionProcesses)) {
+        $processId = [int]$entry.ProcessId
+        $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+        if (!$process) { continue }
+        try {
+            if ($process.HasExited) { continue }
+            $start = $process.StartTime.ToUniversalTime()
+            if ([Math]::Abs(($start - $entry.CreationDate.ToUniversalTime()).TotalMilliseconds) -gt 1) {
+                Write-Warning "Skipped PID $processId because its process identity changed."
+                continue
+            }
+            Stop-Process -InputObject $process -Force -ErrorAction Stop
+            if (!$process.WaitForExit(3000)) { throw 'Process exit timed out.' }
+            Write-Host "Stopped $($entry.Name) (PID $processId)."
         } catch {
-            Write-Warning "PID $($process.Id): $($_.Exception.Message)"
+            if (!$process.HasExited) { Write-Warning "PID ${processId}: $($_.Exception.Message)" }
+        } finally {
+            $process.Dispose()
         }
     }
     return

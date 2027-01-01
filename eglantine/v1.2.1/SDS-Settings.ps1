@@ -358,7 +358,7 @@ while ($true) {
     if ($standaloneBuilder) { Write-Host 'BUILD  Prepare the MKW shader cache for both seats before launch' }
     Write-Host 'M  Capture a memory snapshot'
     Write-Host 'L  Collect latest logs and memory into one ZIP'
-    Write-Host 'X  Force-quit SDS and its Eglantine processes'
+    Write-Host 'X  Quit the entire SDS session, including RetroBat'
     Write-Host 'Q  Quit'
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
     if ($choice -eq 'Q') { break }
