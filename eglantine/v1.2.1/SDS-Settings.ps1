@@ -181,6 +181,20 @@ function Add-TextureCacheTestToLauncher {
 }
 
 
+function Test-SdsShaderSnapshot([string]$Staging, [int]$Seat) {
+    $drivers = @(Get-ChildItem -LiteralPath $Staging -Directory -Filter 'driver-*')
+    if ($drivers.Count -ne 1) { return $false }
+    $directory = $drivers[0].FullName
+    try {
+        $marker = Get-Content -LiteralPath (Join-Path $directory "p$Seat-ready") -Raw -ErrorAction Stop
+        $snapshot = Get-Item -LiteralPath (Join-Path $directory 'builder.bin') -ErrorAction Stop
+    } catch { return $false }
+
+    $expectedBytes = 0L
+    return ([long]::TryParse($marker, [ref]$expectedBytes) -and
+            $expectedBytes -gt 44 -and $snapshot.Length -eq $expectedBytes)
+}
+
 function Build-SharedMkwShaderCache {
     $romPath = (Read-Host 'Enter the Mario Kart World file path used by SDS, or press Enter to cancel').Trim().Trim('"')
     if (!$romPath) { return }
@@ -222,9 +236,38 @@ function Build-SharedMkwShaderCache {
             $info.EnvironmentVariables.Remove('SDS_PIPELINE_CACHE_SEED')
             $process = [Diagnostics.Process]::Start($info)
             try {
-                $process.WaitForExit()
-                if ($process.ExitCode -ne 0) {
+                $exitGrace = $null
+                $stoppedAfterPublish = $false
+                while (!$process.WaitForExit(500)) {
+                    if (!(Test-SdsShaderSnapshot -Staging $staging -Seat $seat)) {
+                        $exitGrace = $null
+                        continue
+                    }
+                    if (!$exitGrace) {
+                        $exitGrace = [Diagnostics.Stopwatch]::StartNew()
+                        continue
+                    }
+                    if ($exitGrace.Elapsed.TotalSeconds -lt 15) { continue }
+
+                    try {
+                        $process.Kill()
+                        $stoppedAfterPublish = $true
+                    } catch {
+                        if (!$process.HasExited) { throw }
+                    }
+                    if (!$process.WaitForExit(10000)) {
+                        throw "The completed P$seat shader-builder process could not be stopped."
+                    }
+                    if ($stoppedAfterPublish) {
+                        Write-Host "P$seat cache verified. Closed the builder after its shutdown stalled."
+                    }
+                    break
+                }
+                if ($process.ExitCode -ne 0 -and !$stoppedAfterPublish) {
                     throw "P$seat shader preparation exited with code $($process.ExitCode). Check its Eglantine log."
+                }
+                if (!(Test-SdsShaderSnapshot -Staging $staging -Seat $seat)) {
+                    throw "P$seat exited without publishing a complete driver cache. Check its Eglantine log."
                 }
             } finally { $process.Dispose() }
         }
