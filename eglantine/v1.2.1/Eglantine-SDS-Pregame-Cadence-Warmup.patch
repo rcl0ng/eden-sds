@@ -1,0 +1,152 @@
+diff --git a/src/core/sds_mkw/guest_pacing.cpp b/src/core/sds_mkw/guest_pacing.cpp
+index c1679a3..740c2eb 100644
+--- a/src/core/sds_mkw/guest_pacing.cpp
++++ b/src/core/sds_mkw/guest_pacing.cpp
+@@ -2,6 +2,7 @@
+ #include "core/sds_mkw/guest_pacing.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <chrono>
+ #include <cstring>
+@@ -38,6 +39,45 @@ u32 last_game_clock{};
+ u32 report_game_clock{};
+ int last_interval{};
+ 
++struct PregameCadence {
++    static constexpr size_t SampleCount = 12;
++    std::array<double, SampleCount> periods{};
++    size_t count{};
++    size_t next{};
++    Clock::time_point last{};
++
++    void Observe(Clock::time_point now) {
++        const double period = Milliseconds(now - last).count();
++        if (last == Clock::time_point{} || period > 120.0) {
++            count = next = 0;
++        } else if (period >= 8.0) {
++            periods[next] = period;
++            next = (next + 1) % SampleCount;
++            count = (std::min)(count + 1, SampleCount);
++        } else {
++            return;
++        }
++        last = now;
++    }
++
++    double Median(Clock::time_point now) const {
++        if (count < 8 || now - last > std::chrono::milliseconds{500}) {
++            return 0.0;
++        }
++        auto sorted = periods;
++        std::sort(sorted.begin(), sorted.begin() + count);
++        return (sorted[(count - 1) / 2] + sorted[count / 2]) / 2.0;
++    }
++} pregame_cadence;
++
++int IntervalFromPregame(double period) {
++    // Allow roughly 5 percent headroom for timers around each native cadence.
++    if (period <= 17.5) return 1;
++    if (period <= 35.0) return 2;
++    if (period <= 52.5) return 3;
++    return 4;
++}
++
+ template <typename T>
+ bool Read(std::span<const u8> image, u64 address, T& value) {
+     if (address > image.size() || sizeof(T) > image.size() - address) {
+@@ -131,6 +171,17 @@ void HandleScene(size_t index) {
+     default: break;
+     }
+     if (was_racing != pacing.racing) {
++        if (pacing.racing && Common::Sds::Enabled("SDS_MKW_AUTO_FPS")) {
++            const auto median = pregame_cadence.Median(Clock::now());
++            if (median > 0.0) {
++                pacing.controller.iv = IntervalFromPregame(median);
++                LOG_INFO(Core_ARM, "SDS MKW Auto pregame seed {} FPS (median {:.1f} ms)",
++                         60 / pacing.controller.iv, median);
++            } else {
++                LOG_INFO(Core_ARM, "SDS MKW Auto pregame seed unavailable; using normal startup");
++            }
++        }
++        pregame_cadence = {};
+         ResetFrameHistory();
+         const auto phase = pacing.racing ? Common::Sds::RacePhase::Race
+                                          : Common::Sds::RacePhase::PostRace;
+@@ -165,6 +216,11 @@ void UpdateFrame(Memory::Memory& memory, u64 object, u64 frequency) {
+             return;
+         }
+     }
++    if (auto_fps && !pacing.racing && pacing.wireless &&
++        Common::Sds::race_phase.load(std::memory_order_relaxed) ==
++            Common::Sds::RacePhase::WirelessPreRace) {
++        pregame_cadence.Observe(Clock::now());
++    }
+     if (!pacing.racing ||
+         !memory.IsValidVirtualAddressRange(module_base + Version180::GameClock, 4)) {
+         ResetFrameHistory();
+@@ -257,6 +313,7 @@ bool Prepare(Kernel::KProcess& process, std::span<u8> image, std::span<const u8>
+     wireless.store(false, std::memory_order_relaxed);
+     wireless_session_changed.store(false, std::memory_order_relaxed);
+     mkw_race_pacing_reset(&pacing);
++    pregame_cadence = {};
+     ResetFrameHistory();
+     Common::Sds::race_phase.store(Common::Sds::RacePhase::Inactive, std::memory_order_relaxed);
+     installed_process.store(&process, std::memory_order_release);
+@@ -292,6 +349,7 @@ bool HandleSvc(Kernel::KProcess* process, Memory::Memory& memory, u32 svc,
+         if (linked) {
+             mkw_race_pacing_event(&pacing, MKW_RACE_WIRELESS_MODE);
+         }
++        pregame_cadence = {};
+         ResetFrameHistory();
+         const auto phase = linked ? Common::Sds::RacePhase::WirelessPreRace
+                                   : Common::Sds::RacePhase::Inactive;
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 361fd36..936da54 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -1615,6 +1615,9 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         : (Common::Sds::Enabled("SDS_WARM_MKW_SHADERS") ? 512 : 0);
+     const bool warm_mkw = title_id == Common::GameIds::MarioKartWorldProgramId &&
+                           extra_warmup_limit != 0;
++    const bool replay_recent_mkw = title_id == Common::GameIds::MarioKartWorldProgramId &&
++                                   !standalone_warmup &&
++                                   Common::Sds::Enabled("SDS_WARM_MKW_SHADERS");
+     if (warm_mkw) {
+         LOG_INFO(Render_Vulkan, "SDS Mario Kart World cache warmup limit: {} graphics records",
+                  extra_warmup_limit);
+@@ -1652,7 +1655,21 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+         vulkan_pipeline_cache_filename = cache_path("vulkan_pipelines");
+         vulkan_pipeline_cache = {};
+         const auto prepared = SdsDriverSnapshot(device, true, true);
+-        if (!standalone_warmup && !prepared.empty()) {
++        if (replay_recent_mkw && !prepared.empty()) {
++            // Keep pipelines built during the last play session, including races.
++            // The seat cache normally starts with the prepared blob and gains new entries.
++            std::error_code local_error, prepared_error;
++            const auto local_time =
++                std::filesystem::last_write_time(vulkan_pipeline_cache_filename, local_error);
++            const auto prepared_time = std::filesystem::last_write_time(prepared, prepared_error);
++            if (!local_error && !prepared_error && local_time > prepared_time) {
++                vulkan_pipeline_cache = LoadSdsDriverSnapshot(device, vulkan_pipeline_cache_filename);
++                if (vulkan_pipeline_cache) {
++                    LOG_INFO(Render_Vulkan, "SDS MKW warmup using newer seat driver cache");
++                }
++            }
++        }
++        if (!vulkan_pipeline_cache && !standalone_warmup && !prepared.empty()) {
+             // Use the prepared cache as the initial cache so startup does not need two live
+             // driver caches even when both seats are under memory pressure.
+             vulkan_pipeline_cache = LoadSdsDriverSnapshot(device, prepared);
+@@ -1910,6 +1927,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
+ 
+     workers.WaitForRequests(stop_loading);
+     DriverBuildReport::LogSummary("at boot");
++    if (replay_recent_mkw && !stop_loading.stop_requested()) {
++        LOG_INFO(Render_Vulkan, "SDS MKW startup warmup: {} graphics records queued, {} available",
++                 queued_graphics, graphics_cache.size());
++    }
+     if (standalone_warmup) {
+         LOG_INFO(Render_Vulkan, "SDS shader builder: {} graphics records queued, {} skipped, {} built",
+                  queued_graphics, skipped_pipelines, graphics_cache.size());

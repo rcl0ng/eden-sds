@@ -22,6 +22,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Driver-Cache-Size.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Race-Rearm.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Independent-Speed-HUD.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Pregame-Cadence-Warmup.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
