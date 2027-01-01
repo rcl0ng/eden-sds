@@ -1,11 +1,15 @@
 param(
     [string]$Root = 'D:\RetroBatLink',
     [switch]$Rollback,
+    [switch]$RestoreSnapshot,
     [switch]$BuildIfMissing,
     [string]$Backup
 )
 
 $ErrorActionPreference = 'Stop'
+if ($RestoreSnapshot -and (!$Rollback -or [string]::IsNullOrWhiteSpace($Backup))) {
+    throw 'RestoreSnapshot requires Rollback and the path to an explicit install backup.'
+}
 $rootPath = (Resolve-Path -LiteralPath $Root).ProviderPath
 $backupRoot = Join-Path $rootPath 'SDS-backups\Eglantine-Matched-Room'
 . (Join-Path $PSScriptRoot 'Update-Launcher.ps1')
@@ -115,7 +119,9 @@ try {
             if ((Get-Digest $inputFile) -ine $targetDigest) {
                 throw "Backup verification failed for P$($target.Seat)."
             }
-            if ($current -ine $saved.Installed -and $current -ine $targetDigest) {
+            if ($RestoreSnapshot) {
+                Assert-WindowsX64 $inputFile
+            } elseif ($current -ine $saved.Installed -and $current -ine $targetDigest) {
                 throw "P$($target.Seat) has been updated since this backup. No files were replaced."
             }
         } else {
@@ -136,9 +142,17 @@ try {
         if (!$record.Launcher) { throw 'The backup does not include an SDS launcher.' }
         $launcherInput = Join-Path $Backup 'Launch-Eglantine.ps1'
         $launcherDigest = $record.Launcher.Original
-        if ((Get-Digest $launcherInput) -ine $launcherDigest -or
-            ($launcherCurrent -ine $record.Launcher.Installed -and $launcherCurrent -ine $launcherDigest)) {
-            throw 'The launcher backup failed verification or the launcher was edited after installation.'
+        if ((Get-Digest $launcherInput) -ine $launcherDigest) {
+            throw 'The launcher backup failed verification.'
+        }
+        if ($RestoreSnapshot) {
+            $tokens = $null
+            $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile(
+                $launcherInput, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count) { throw $parseErrors[0].Message }
+        } elseif ($launcherCurrent -ine $record.Launcher.Installed -and $launcherCurrent -ine $launcherDigest) {
+            throw 'The launcher was edited after installation.'
         }
     } else {
         $launcherInput = Join-Path (Split-Path $launcher -Parent) "sds-launcher-$tag.tmp"
@@ -179,7 +193,7 @@ try {
         }
     }
 
-    if (!$Rollback) {
+    if (!$Rollback -or $RestoreSnapshot) {
         foreach ($target in $targets) {
             $backupFile = Join-Path $transaction $target.Name
             if (!(Test-Path -LiteralPath $backupFile)) {
