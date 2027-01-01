@@ -1,7 +1,8 @@
 param(
     [string]$Root = 'D:\RetroBatLink',
     [ValidateSet('Collect','ForceQuit')][string]$Action = 'Collect',
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'SDS-Diagnostics')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'SDS-Diagnostics'),
+    [switch]$IncludePrivateConfig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,11 @@ $summary = [Collections.Generic.List[string]]::new()
 $summary.Add("Collected $(Get-Date -Format o)")
 $summary.Add('Logs copied during play can end mid-session. Check timestamps before comparing files.')
 $summary.Add('The memory snapshot reflects collection time.')
+if ($IncludePrivateConfig) {
+    $summary.Add('Full config requested. This archive can contain Sunshine credentials, keys, and pairing state.')
+} else {
+    $summary.Add('Known Sunshine credential files and key directories are excluded. Review before sharing.')
+}
 
 function Add-DiagnosticFile([string]$Path, [string]$EntryName) {
     $sourceStream = $null
@@ -53,6 +59,59 @@ function Add-DiagnosticFile([string]$Path, [string]$EntryName) {
     }
 }
 
+function Add-DiagnosticFolder(
+    [string]$Directory,
+    [string]$EntryPrefix,
+    [switch]$TopLevelLogs,
+    [switch]$FilterPrivateConfig
+) {
+    try {
+        $rootFolder = Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+        if (!$rootFolder.PSIsContainer) { throw 'Expected a directory.' }
+    } catch {
+        $summary.Add("Unavailable folder ${EntryPrefix}: $($_.Exception.Message)")
+        return
+    }
+
+    $prefixLength = $rootFolder.FullName.TrimEnd('\').Length + 1
+    $pending = [Collections.Generic.Stack[object]]::new()
+    $pending.Push($rootFolder)
+    while ($pending.Count) {
+        $folder = $pending.Pop()
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $summary.Add("Skipped linked folder $($folder.FullName)")
+            continue
+        }
+        try {
+            $items = Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop
+        } catch {
+            $summary.Add("Missing or incomplete folder $($folder.FullName) - $($_.Exception.Message)")
+            continue
+        }
+        foreach ($item in $items) {
+            $relative = $item.FullName.Substring($prefixLength).Replace('\','/')
+            $entryName = "$EntryPrefix/$relative"
+            if ($FilterPrivateConfig -and !$IncludePrivateConfig -and
+                $item.Name -match '^(?:credentials|secrets|certs|keys)$|^(?:sunshine[-_]state|sunshine[-_]credentials|credentials)\.json(?:[._-].*)?$|\.(?:pem|key|pfx|p12)(?:[._-].*)?$') {
+                $summary.Add("Excluded private config path $entryName")
+                continue
+            }
+            if ($item.PSIsContainer) {
+                if (!$TopLevelLogs) { $pending.Push($item) }
+                continue
+            }
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $summary.Add("Skipped linked file $entryName")
+                continue
+            }
+            if ($TopLevelLogs -and $item.Name -notmatch '\.log(?:[.\d_-].*)?$|(?:^|[-_.])logs?(?:[-_.].*)?\.txt(?:[._-].*)?$') { continue }
+            if ($item.DirectoryName -ieq $output -and
+                $item.Name -match '^SDS-(?:Diagnostics-.*\.zip(?:\.tmp)?|Memory-.*\.tmp)$') { continue }
+            Add-DiagnosticFile $item.FullName $entryName
+        }
+    }
+}
+
 $fileStream = $null
 $archive = $null
 try {
@@ -64,30 +123,40 @@ try {
     } catch {
         $summary.Add("Memory snapshot failed - $($_.Exception.Message)")
     }
-    $session = Get-ChildItem -LiteralPath (Join-Path $configDir 'eglantine-sessions') -Directory -ErrorAction SilentlyContinue |
-        Sort-Object CreationTimeUtc -Descending | Select-Object -First 1
-    if ($session) {
-        $summary.Add("Newest matched-room session folder: $($session.Name)")
-        foreach ($name in 'p1.log','p2.log','room.log') {
-            Add-DiagnosticFile (Join-Path $session.FullName $name) "session/$name"
+    Add-DiagnosticFolder $configDir 'SunshineDualScreen/config' -FilterPrivateConfig
+    Add-DiagnosticFolder $sdsPath 'SunshineDualScreen' -TopLevelLogs
+    Add-DiagnosticFolder $rootPath 'RetroBatLink' -TopLevelLogs
+
+    foreach ($folder in @($sdsPath, $rootPath)) {
+        $archiveRoot = if ($folder -eq $sdsPath) { 'SunshineDualScreen' } else { 'RetroBatLink' }
+        foreach ($name in 'log','logs') {
+            $logDir = Join-Path $folder $name
+            if (Test-Path -LiteralPath $logDir -PathType Container) {
+                Add-DiagnosticFolder $logDir "$archiveRoot/$name"
+            }
         }
-        foreach ($name in 'resources.previous.csv','resources.csv','resources.error.txt') {
-            $path = Join-Path $session.FullName $name
-            if (Test-Path -LiteralPath $path -PathType Leaf) { Add-DiagnosticFile $path "session/$name" }
-        }
-    } else {
-        $summary.Add('No session trace folder found.')
     }
 
-    foreach ($seat in 1,2) {
-        $logsDir = Join-Path $rootPath "emulators\SDS-NX2-P$seat\user\log"
-        $logs = @(Get-ChildItem -LiteralPath $logsDir -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^(?:eglantine|eden|yuzu)_log.*\.txt$' } |
-            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 2)
-        if (!$logs.Count) { $summary.Add("No emulator log found for P$seat in $logsDir") }
-        foreach ($log in $logs) { Add-DiagnosticFile $log.FullName "P$seat/$($log.Name)" }
+    foreach ($name in 'emulationstation','emulationstation\.emulationstation','.emulationstation') {
+        $logDir = Join-Path $rootPath $name
+        if (Test-Path -LiteralPath $logDir -PathType Container) {
+            Add-DiagnosticFolder $logDir "RetroBatLink/$($name.Replace('\','/'))" -TopLevelLogs
+        }
     }
-    Add-DiagnosticFile (Join-Path $configDir 'launcher.log') 'launcher.log'
+
+    foreach ($seat in 'P1','P2','Room') {
+        $seatPath = Join-Path $rootPath "emulators\SDS-NX2-$seat"
+        if ($seat -eq 'Room' -and !(Test-Path -LiteralPath $seatPath -PathType Container)) { continue }
+        Add-DiagnosticFolder $seatPath "$seat/root" -TopLevelLogs
+        foreach ($name in 'user\log','user\logs','log','logs') {
+            $logDir = Join-Path $seatPath $name
+            if (Test-Path -LiteralPath $logDir -PathType Container) {
+                Add-DiagnosticFolder $logDir "$seat/$($name.Replace('\','/'))"
+            } elseif ($name -eq 'user\log' -and $seat -ne 'Room') {
+                $summary.Add("No emulator log directory found for $seat in $logDir")
+            }
+        }
+    }
 
     $writer = [IO.StreamWriter]::new($archive.CreateEntry('Collection.txt').Open())
     try { foreach ($line in $summary) { $writer.WriteLine($line) } }
@@ -96,6 +165,7 @@ try {
     $archive = $null
     [IO.File]::Move($partial, $zipPath)
     Write-Host "ZIP saved: $zipPath"
+    if ($IncludePrivateConfig) { Write-Host 'Full config archive for local use. It can contain Sunshine credentials and pairing state.' }
     $summary | Where-Object { $_ -match '^(Missing|No |Memory snapshot failed)' } | ForEach-Object { Write-Warning $_ }
 } finally {
     if ($archive) { $archive.Dispose() }

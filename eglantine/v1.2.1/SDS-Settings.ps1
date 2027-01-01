@@ -357,7 +357,8 @@ while ($true) {
     $standaloneBuilder = Select-String -LiteralPath $launcher -SimpleMatch '# SDS standalone MKW shader builder' -Quiet
     if ($standaloneBuilder) { Write-Host 'BUILD  Prepare the MKW shader cache for both seats before launch' }
     Write-Host 'M  Capture a memory snapshot'
-    Write-Host 'L  Collect latest logs and memory into one ZIP'
+    Write-Host 'L  Collect all SDS logs, config and memory into one ZIP'
+    Write-Host 'LF Collect logs and full config for local use (includes credentials)'
     Write-Host 'X  Quit the entire SDS session, including RetroBat'
     Write-Host 'Q  Quit'
     $choice = (Read-Host 'Choose an option').Trim().ToUpperInvariant()
@@ -369,6 +370,7 @@ while ($true) {
         'S' { 'Multi-Instance-Tests.ps1' }
         'M' { 'Check-NX-Memory.ps1' }
         'L' { 'SDS-Diagnostics.ps1' }
+        'LF' { 'SDS-Diagnostics.ps1' }
         'X' { 'SDS-Diagnostics.ps1' }
     }
     if ($helper) {
@@ -377,6 +379,7 @@ while ($true) {
             $extra.Action = if ($choice -eq 'A') { 'Odin' } else { 'Magmi' }
         }
         if ($choice -eq 'X') { $extra.Action = 'ForceQuit' }
+        if ($choice -eq 'LF') { $extra.IncludePrivateConfig = $true }
         try { & (Join-Path $PSScriptRoot $helper) -Root $rootPath @extra }
         catch { Write-Warning $_.Exception.Message }
         continue
