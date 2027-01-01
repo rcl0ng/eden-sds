@@ -1,0 +1,37 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index dd49c96..5c87e4a 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -945,7 +945,7 @@ bool IsOwnPipelineCache(const std::filesystem::path& path, u32 version) {
+            magic == Magic && file_version == version;
+ }
+ 
+-constexpr std::uintmax_t MaxSdsSharedDriverBytes = 64 * 1024 * 1024;
++constexpr std::uintmax_t MaxSdsSharedDriverBytes = 256 * 1024 * 1024;
+ 
+ std::filesystem::path SdsDriverSnapshot(const Device& device, bool peer, bool prepared = false) {
+     const char* root = std::getenv("SDS_SHARED_SHADER_POOL");
+@@ -973,10 +973,19 @@ void PublishSdsDriverSnapshot(const Device& device, const std::filesystem::path&
+     const auto size = std::filesystem::file_size(local, error);
+     constexpr size_t header_bytes =
+         VULKAN_CACHE_MAGIC_NUMBER.size() + sizeof(u32) + sizeof(VkPipelineCacheHeaderVersionOne);
+-    if (error || size <= header_bytes || size > MaxSdsSharedDriverBytes) {
+-        if (Common::Sds::Enabled("SDS_BUILD_SHARED_SHADER_CACHE")) {
+-            LOG_WARNING(Render_Vulkan, "SDS shader builder: driver cache has no usable payload");
+-        }
++    if (error) {
++        LOG_WARNING(Render_Vulkan, "SDS could not size the driver cache for sharing: {}",
++                    error.message());
++        return;
++    }
++    if (size <= header_bytes) {
++        LOG_WARNING(Render_Vulkan, "SDS driver cache has no usable payload ({} bytes)", size);
++        return;
++    }
++    if (size > MaxSdsSharedDriverBytes) {
++        LOG_WARNING(Render_Vulkan,
++                    "SDS driver cache exceeds the shared cache limit ({} bytes, limit {})", size,
++                    MaxSdsSharedDriverBytes);
+         return;
+     }
+     std::filesystem::create_directories(snapshot.parent_path(), error);

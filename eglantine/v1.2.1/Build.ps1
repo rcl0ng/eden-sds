@@ -19,6 +19,7 @@ $patches = @(
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Shared-Warmup.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Standalone-Warmup.patch')
     (Join-Path $PSScriptRoot 'Eglantine-SDS-Driver-Cache-Export.patch')
+    (Join-Path $PSScriptRoot 'Eglantine-SDS-Driver-Cache-Size.patch')
 )
 $buildRoot = Join-Path $PSScriptRoot '_build'
 $source = Join-Path $buildRoot 'Eglantine'
@@ -355,5 +356,6 @@ Set-Content -LiteralPath (Join-Path $payload 'sds-race-metrics.sha256') -Value $
 Set-Content -LiteralPath (Join-Path $payload 'sds-shared-warmup.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'sds-standalone-warmup.sha256') -Value $hash -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $payload 'sds-driver-cache-export.sha256') -Value $hash -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $payload 'sds-driver-cache-size.sha256') -Value $hash -Encoding ASCII
 Write-Host "Built $exePath"
 Write-Host "SHA-256 $hash"
